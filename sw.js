@@ -1,0 +1,4 @@
+const C = 'emberdeck-20261228213313', L = ["./","desktop/","icon-180.png","icon-512.png","index.html","manifest.json","style.css","desktop/index.html","desktop/manifest.json","js/asio.js","js/dsp.js","js/engine.js","js/fx.js","js/kit.js","js/live.js","js/net.js","js/qr.js","js/sounds.js","js/sync.js","js/touch.js","js/ui.js","js/visual.js","js/worker.js","js/worklets.js"];
+oninstall = e => { skipWaiting(); e.waitUntil(caches.open(C).then(c => c.addAll(L.map(u => new Request(u, { cache: 'reload' }))))); };
+onactivate = e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('emberdeck-') && x !== C).map(x => caches.delete(x)))).then(() => clients.claim()));
+onfetch = e => { if (e.request.method === 'GET') e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(r => r || fetch(e.request))); };
