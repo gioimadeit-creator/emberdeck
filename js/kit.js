@@ -5,10 +5,13 @@ export const SITE = document.querySelector('meta[name=emberdeck-site]')?.content
 export const EXE = !WEB && !SITE; // in the window that Emberdeck.exe opens
 export const APP = !!window.webkit?.messageHandlers?.emberSave; // inside the installed iPhone app
 export const $ = s => document.querySelector(s);
+// Sliders draw their own fill, so they need to know how far along they are, also when the code moves them.
+const VAL = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+function track(e) { const paint = () => { const a = +e.min || 0, b = e.max === '' ? 100 : +e.max, n = (VAL.get.call(e) - a) / (b - a || 1) * 100; e.style.setProperty('--n', n + '%'); if (a < 0 && b > 0) { const z = -a / (b - a) * 100; e.style.setProperty('--a', Math.min(z, n) + '%'); e.style.setProperty('--n', Math.max(z, n) + '%'); } }; Object.defineProperty(e, 'value', { get: () => VAL.get.call(e), set: v => { VAL.set.call(e, v); paint(); } }); e.addEventListener('input', paint); paint(); }
 export function h(tag, at = {}, ...kids) {
   const e = document.createElement(tag);
   for (const k in at) { const v = at[k]; if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'style') e.style.cssText = v; else if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v); }
-  e.append(...kids.flat(9).filter(k => k != null && k !== false)); return e;
+  if (e.type === 'range') track(e); e.append(...kids.flat(9).filter(k => k != null && k !== false)); return e;
 }
 const P = { play: '<path class="f" d="M7 4.5v15l13-7.5z"/>', pause: '<path class="f" d="M6 5h4.5v14H6zM13.5 5H18v14h-4.5z"/>', rec: '<circle class="f" cx="12" cy="12" r="7"/>', start: '<path class="f" d="M19 5v14L8 12z"/><path d="M6 5v14"/>', loop: '<path d="M17 3l3 3-3 3M4 11V9a3 3 0 013-3h13M7 21l-3-3 3-3M20 13v2a3 3 0 01-3 3H4"/>', undo: '<path d="M9 7L4 12l5 5M4 12h10a6 6 0 010 8"/>', redo: '<path d="M15 7l5 5-5 5M20 12H10a6 6 0 000 8"/>', metro: '<path d="M8 3h8l4 18H4zM12 15l6-9"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>', bolt: '<path class="f" d="M13 2L5 13.5h5.5L10 22l8.5-12H13z"/>', pen: '<path d="M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"/>', keys: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v8M15 5v8"/>', sliders: '<path d="M3 7h9M18 7h3M3 17h3M12 17h9"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/>', ear: '<path d="M4 14v-2a8 8 0 0116 0v2M4 14h3v6H4zM17 14h3v6h-3z"/>' };
 export const icon = n => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i'); s.innerHTML = P[n]; return s; };

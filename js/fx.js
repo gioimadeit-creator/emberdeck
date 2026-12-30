@@ -1,3 +1,4 @@
+import { more, MORE_RACKS } from './fx2.js';
 // Effects. Each entry: params + make(ctx, p, env) -> { in, out, set, dispose }
 const N = (k, name, min, max, def, unit = '', log) => ({ k, name, min, max, def, unit, log });
 const O = (k, name, opts, def) => ({ k, name, opts, def });
@@ -81,6 +82,9 @@ export function widener(ctx, v) {
   s.connect(a, 0); s.connect(b, 1); s.connect(c, 0); s.connect(d, 1); a.connect(m, 0, 0); b.connect(m, 0, 0); c.connect(m, 0, 1); d.connect(m, 0, 1);
   const set = w => { a.gain.value = d.gain.value = (1 + w) / 2; b.gain.value = c.gain.value = (1 - w) / 2; }; set(v); return { in: i, out: m, set };
 }
+// Pictures for the first effects
+for (const [k, v] of Object.entries({ reverb: 'room', delay: 'taps', dist: 'bend', chorus: 'wheel', flanger: 'wheel', phaser: 'wheel', trem: 'wheel', autopan: 'wheel', width: 'fan', crush: 'pixels' })) FX[k].view = v;
+const EXTRA = more({ N, O, G, BQ, chain, db, sm, wetDry, lfo, worklet }); Object.defineProperty(FX.eq, 'curve2', { value: EXTRA.curve }); delete EXTRA.curve; Object.assign(FX, EXTRA); FX.delay.group = 'Echo';
 export const defaults = t => Object.fromEntries(FX[t].params.map(p => [p.k, p.def]));
 export const RACKS = {
   Vocals: { 'Clean lead': [['eq', { cut: 90, lm: -2, hm: 2, high: 2 }], ['comp', { thresh: -24, ratio: 3, out: -4 }], ['deess', {}], ['reverb', { size: 1.4, mix: .14 }]], 'Airy pop': [['eq', { cut: 120, lm: -3, hm: 2, high: 5 }], ['comp', { thresh: -28, ratio: 4, out: -5 }], ['deess', { amt: .6 }], ['chorus', { mix: .2 }], ['delay', { mix: .14 }], ['reverb', { size: 2.6, mix: .22 }]], 'Rap upfront': [['gate', {}], ['eq', { cut: 100, lm: -2, hm: 3, high: 2 }], ['comp', { thresh: -30, ratio: 6, attack: 3, out: -6 }], ['dist', { amt: .06, mix: .3 }], ['delay', { time: '1/4', mix: .08 }]], 'Dark melodic': [['eq', { cut: 100, hm: 1, high: -2 }], ['comp', { thresh: -28, ratio: 5, out: -5 }], ['delay', { mix: .24, tone: 2500 }], ['reverb', { size: 4, tone: 3000, mix: .3 }]], Phone: [['filter', { type: 'bandpass', freq: 1500, q: 1.2 }], ['dist', { amt: .25 }]] },
@@ -88,6 +92,7 @@ export const RACKS = {
   Creative: { 'Dusty tape': [['filter', { freq: 5200, q: .7 }], ['crush', { bits: 10, rate: 16000, mix: .5 }], ['chorus', { rate: .4, depth: .3, mix: .3 }]], 'Wide space': [['width', { w: 1.6 }], ['delay', { width: 1, mix: .3 }], ['reverb', { size: 6, mix: .4 }]], Underwater: [['filter', { freq: 700, q: 3 }], ['phaser', {}], ['reverb', { mix: .3 }]] },
   Drums: { Punch: [['eq', { low: 3, lm: -3, high: 2 }], ['comp', { thresh: -18, ratio: 4, attack: 20, out: -2 }]], Smash: [['comp', { thresh: -36, ratio: 12, attack: 2, out: -8 }], ['dist', { amt: .15, mix: .5 }]] },
 };
+Object.assign(RACKS, MORE_RACKS);
 
 // low, lowmid, highmid, air (dB), comp, saturation, width, loudness — all at full intensity
 export const MASTERS = {

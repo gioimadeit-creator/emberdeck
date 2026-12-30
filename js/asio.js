@@ -1,5 +1,6 @@
 // ASIO connection: opens the driver through Emberdeck.exe and swaps it in for the browser's own sound.
 import { eng } from './engine.js';
+import { player } from './player.js';
 
 const KEY = 'emberdeck-asio', BLOCK = 256;
 const defaults = { on: false, driver: '', rate: 48000, buffer: 0, inp: '0', out: '0,1', useOut: true, safety: 25, direct: 0, latMs: 0 };
@@ -67,7 +68,7 @@ export const asio = {
   },
   unwire() {
     if (this.inNode) { eng.closeMic(); this.inNode.port.postMessage('end'); this.inNode.disconnect(); this.inNode = eng.asioIn = null; }
-    if (this.outNode) { eng.out.disconnect(); eng.out.connect(eng.ctx.destination); this.outNode.port.postMessage('end'); this.outNode.disconnect(); this.outNode = null; this.sink.disconnect(); eng.ctx.setSinkId?.('').catch(() => { }); }
+    if (this.outNode) { eng.out.disconnect(); eng.out.connect(eng.ctx.destination); this.outNode.port.postMessage('end'); this.outNode.disconnect(); this.outNode = null; this.sink.disconnect(); eng.ctx.setSinkId?.(player.out || '').catch(() => { }); }
     eng.asio = null; if (this.mon && this.mon.asio) this.mon = null; if (eng.monitor && !eng.mic) eng.monitor = false; eng.setFast(!!(eng.monitor || this.mon));
   },
   // Hear the microphone at once, without effects. Uses the ASIO device when it is quick, otherwise Windows directly.
