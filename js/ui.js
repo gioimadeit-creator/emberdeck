@@ -13,7 +13,7 @@ import { soundPicker, soundCard } from './picker.js';
 import { timedPanel, prompter, refreshPrompter } from './lyrics.js';
 import { neer, neerDialog } from './neer.js';
 import { load as loadSound } from './instruments.js';
-import { listPresets, isCustom, fromTrack, applyPreset, publishDialog, presetShelf, openPreset, uploadPreset, quickSave } from './presets.js';
+import { presetBrowser, openPreset, uploadPreset } from './presets.js';
 
 alive();
 const V = { ppb: 26, sx: 0, sy: 0, row: 76, auto: 54, rul: 36, snap: 1, tab: 'edit', side: 'loops', typing: false, wide: !!localStorage.getItem('emberdeck-wide'), follow: true, oct: 60, sel: new Set(), clip: null, min: false };
@@ -509,14 +509,7 @@ const INFO = { eq: 'Shape every part of the sound', filter: 'Close off the lows 
 function pFx() {
   const t = eng.track(); if (!t) return none('Add a track first.');
   const addFx = () => fxPicker(k => { eng.edit(() => t.fx.push({ id: uid(), type: k, on: true, p: defaults(k) })); const l = $('.fxs')?.lastElementChild; l?.scrollIntoView({ inline: 'end', block: 'nearest' }); });
-  const use = l => eng.edit(() => t.fx = l.map(([k, p]) => ({ id: uid(), type: k, on: true, p: { ...defaults(k), ...p } })));
-  const presets = async e => {
-    const r = e.target.getBoundingClientRect(); let m = []; try { m = await listPresets(); } catch (e) { console.warn(e); } const q = eng.track(t.id); if (!q) return; const own = isCustom(q);
-    const quick = async () => { const n = await ask('Save preset', 'Name', 'My preset', { type: 'text', maxLength: 40 }), x = eng.track(t.id); if (n && x) quickSave(x, n).catch(e => toast('Could not save it: ' + e.message, 5000)); };
-    menu(r.left, r.bottom, [own && { t: 'Publish my preset', do: () => { const x = eng.track(t.id); if (x) publishDialog(fromTrack(x)); } }, own && { t: 'Quick save', do: quick }, !own && { head: 'Change any effect to publish your own' }, { t: 'Upload Preset', do: () => uploadPreset(t.id) },
-      { t: 'My presets', k: m.length ? String(m.length) : '', do: () => presetShelf(t.id) }, m.length && { head: 'Newest of mine' }, ...m.slice(0, 5).map(x => ({ t: x.name, do: () => applyPreset(t.id, x) })), '-', ...Object.entries(RACKS).flatMap(([g, l]) => [{ head: g }, ...Object.entries(l).map(([n, c]) => ({ t: n, do: () => use(c) }))])]);
-  };
-  return [h('div', { className: 'row', style: 'margin-bottom:10px' }, btn('+ Add effect', addFx, { className: 'go' }), btn('Presets', presets), t.fx.length ? btn('Remove all', () => eng.edit(() => t.fx = [])) : h('span', { className: 'dim' }, 'No effects on this track yet. Presets are a quick way to start.')),
+  return [h('div', { className: 'row', style: 'margin-bottom:10px' }, btn('+ Add effect', addFx, { className: 'go' }), btn('Presets', () => presetBrowser(t.id)), t.fx.length ? btn('Remove all', () => eng.edit(() => t.fx = [])) : h('span', { className: 'dim' }, 'No effects on this track yet. Presets are a quick way to start.')),
     h('div', { className: 'fxs' }, liveCard(t), t.fx.map((f, i) => {
       const F = FX[f.type]; if (!F) return h('div', { className: 'fx off' }, h('strong', {}, 'Effect from a newer Emberdeck'), h('span', { className: 'dim' }, 'Update Emberdeck to use it.')); const body = fxBody(t, f, wide(), 150, (k, v) => { const s = card?.querySelector('select[title="' + body.names[k] + '"]'); if (s) s.value = v; }), mv = d => eng.edit(() => { t.fx.splice(i, 1); t.fx.splice(i + d, 0, f); }); if (f.on) vis.push(body.draw); else body.draw();
       const card = h('div', { className: 'fx' + (f.on ? '' : ' off') }, h('div', { className: 'row' }, h('strong', {}, F.name), F.params.filter(q => q.opts).map(q => pick(q.opts, f.p[q.k] ?? q.def, v => eng.edit(() => f.p[q.k] = v), { title: q.name })), i ? btn('‹', () => mv(-1), { title: 'Move left' }) : null, i < t.fx.length - 1 ? btn('›', () => mv(1), { title: 'Move right' }) : null, btn(f.on ? 'On' : 'Off', () => eng.edit(() => f.on = !f.on), { className: f.on ? 'on' : '' }), btn('✕', () => eng.edit(() => t.fx.splice(i, 1)), { title: 'Remove' })), body.el); return card;

@@ -2,12 +2,14 @@
 import { eng, uid } from './engine.js';
 import { FX, RACKS, defaults } from './fx.js';
 import { TUNE_MODES } from './dsp.js';
-import { WEB, h, btn, toast, dialog, saveFile, chooseFile } from './kit.js';
+import { WEB, h, btn, toast, dialog, ask, saveFile, chooseFile } from './kit.js';
 
 const PW = 800, PH = 1200, MAXFX = 40, clamp = (v, a, b) => Math.max(a, Math.min(b, v)), text = (v, n) => typeof v === 'string' ? v.replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, n) : '';
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
-export const ART = [['sunset', 'Neon sunset'], ['vinyl', 'Record'], ['galaxy', 'Galaxy'], ['mic', 'On stage'], ['ocean', 'Ocean'], ['lava', 'Lava'], ['city', 'City night'], ['bloom', 'Bloom'], ['pulse', 'Pulse'], ['dunes', 'Dunes'], ['tape', 'Cassette'], ['silk', 'Silk'], ['peaks', 'Mountains'], ['mint', 'Ripple'], ['paper', 'Paper cut'], ['rain', 'Rainy lights']];
-const HOME = new URL('art/', document.baseURI).href, artUrl = id => HOME + id + '.jpg';
+export const ART = [['sunset', 'Neon sunset'], ['vinyl', 'Record'], ['galaxy', 'Galaxy'], ['mic', 'On stage'], ['ocean', 'Ocean'], ['lava', 'Lava'], ['city', 'City night'], ['bloom', 'Bloom'], ['pulse', 'Pulse'], ['dunes', 'Dunes'], ['tape', 'Cassette'], ['silk', 'Silk'], ['peaks', 'Mountains'], ['mint', 'Ripple'], ['paper', 'Paper cut'], ['rain', 'Rainy lights'], ['guitar', 'Guitar'], ['disco', 'Disco ball'], ['palms', 'Palm beach'], ['piano', 'Piano'], ['fire', 'Fire'], ['clouds', 'Clouds'], ['boombox', 'Boombox'], ['saturn', 'Saturn'], ['phones', 'Headphones'], ['reef', 'Jellyfish'], ['crown', 'Crown'], ['storm', 'Lightning'], ['robot', 'Robot'], ['drum', 'Drum kit'], ['radio', 'Old radio'], ['prism', 'Prism'], ['bedroom', 'Bedroom'], ['stadium', 'Stadium'], ['call', 'Telephone'], ['chapel', 'Stained glass']];
+// The picture behind each preset that comes with Emberdeck.
+const LOOKS = { 'Clean lead': 'mic', 'Airy pop': 'clouds', 'Rap upfront': 'boombox', 'Dark melodic': 'rain', Phone: 'call', 'Clean shimmer': 'guitar', Crunch: 'lava', 'High gain': 'storm', 'Dusty tape': 'tape', 'Wide space': 'galaxy', Underwater: 'reef', Punch: 'drum', Smash: 'fire', 'Radio-ready': 'pulse', 'Bedroom pop': 'bedroom', 'Trap star': 'saturn', 'Intimate whisper': 'silk', 'Stadium anthem': 'stadium', 'Soul gold': 'crown', 'Drill dark': 'city', 'Hook doubler': 'prism', 'Dream haze': 'peaks', 'Robot lead': 'robot', 'Midnight radio': 'radio', 'Gospel stack': 'chapel', 'Chopped hook': 'paper', 'Podcast voice': 'phones', 'Late night keys': 'piano', 'Cinematic piano': 'ocean', 'Rubber bass': 'mint', 'Festival synth': 'disco', 'Desert guitar': 'dunes', 'Dusty drums': 'vinyl' };
+const HOME = new URL('art/', document.baseURI).href, artUrl = id => HOME + id + '.jpg', smallUrl = id => HOME + 's/' + id + '.jpg'; // the small copy is for lists
 
 // ---------- what a preset is ----------
 const TUNE = { strength: [0, 1], speed: [0, 200], mix: [0, 1], harm: [0, 1], amt: [0, 1], human: [0, 1], vib: [0, 1], shift: [-12, 12], fine: [-50, 50] };
@@ -35,10 +37,15 @@ const built = () => Object.values(RACKS).flatMap(g => Object.values(g)).map(l =>
 // True when this sound is yours, not one of the presets that come with Emberdeck.
 export function isCustom(t) { const q = fromTrack(t); return !!q.tune || (q.fx.length > 0 && !(builtin ||= built()).includes(JSON.stringify(q.fx))); }
 export function applyPreset(id, q) {
-  const t = eng.track(id); if (!t) return toast('Add a track first');
-  eng.edit(() => { t.fx = q.fx.map(([type, p, on]) => ({ id: uid(), type, on: on !== false, p: { ...p } })); if (q.tune && t.type === 'audio') Object.assign(t.tune, q.tune, { on: true }); });
-  toast(q.tune && t.type !== 'audio' ? `${q.name} is on. Its autotune only works on voice tracks.` : `${q.name} is on ${t.name}`, 3500);
+  const t = eng.track(id); if (!t) return toast('Add a track first'); const voice = q.tune && t.type === 'audio';
+  eng.edit(() => {
+    t.fx = q.fx.map(([type, p, on]) => ({ id: uid(), type, on: on !== false, p: { ...p } })); if (t.preset?.tune) t.tune.on = false; // autotune that the last preset had turned on
+    t.preset = { name: q.name, tune: !!voice && !t.tune.on }; if (voice) Object.assign(t.tune, q.tune, { on: true });
+  });
+  toast(q.tune && !voice ? `${q.name} is on. Its autotune only works on voice tracks.` : `${q.name} is on ${t.name}`, 3500);
 }
+const hasPreset = t => !!t && (t.fx.some(f => !f.ai) || !!(t.preset?.tune && t.tune.on));
+export function removePreset(id) { const t = eng.track(id); if (!hasPreset(t)) return; eng.edit(() => { t.fx = t.fx.filter(f => f.ai); if (t.preset?.tune) t.tune.on = false; delete t.preset; }); toast('Preset removed. Undo brings it back.', 3500); }
 
 // ---------- keeping them on this device ----------
 let dbp; const db = () => dbp ||= new Promise((ok, no) => { const q = indexedDB.open('emberdeck-presets', 1); q.onupgradeneeded = () => q.result.createObjectStore('presets', { keyPath: 'id' }); q.onsuccess = () => ok(q.result); q.onerror = () => { dbp = null; no(q.error); }; });
@@ -92,6 +99,8 @@ function caption(q, max = 3) {
 }
 const hueOf = s => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
 const poster = (q, max) => h('div', { className: 'poster', style: `--hue:${hueOf(q.name)}` }, q.poster ? h('img', { src: q.poster, alt: '', decoding: 'async', draggable: false }) : null, caption(q, max).el);
+const LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#2a2026"/><path d="M7 20v-6M13 25V9M19 21V6M25 18v-4" stroke="#ff9b54" stroke-width="3.4" stroke-linecap="round"/></svg>';
+function builtPoster(q) { const l = chips(q), logo = h('div', { className: 'mark' }); logo.innerHTML = LOGO; return h('div', { className: 'poster built' }, h('img', { loading: 'lazy', decoding: 'async', draggable: false, alt: '', src: smallUrl(LOOKS[q.name] || 'sunset') }), h('div', { className: 'mid' }, logo, h('b', {}, q.name), h('small', {}, q.group)), h('div', { className: 'tags' }, l.slice(0, 1).map(x => h('i', {}, x)), l.length > 1 ? h('i', {}, '+' + (l.length - 1)) : null)); }
 const tilt = (box, el) => {
   if (calm || matchMedia('(hover:none)').matches) return;
   box.addEventListener('pointermove', e => { if (e.buttons) return; const r = box.getBoundingClientRect(); el.style.transform = `rotateY(${((e.clientX - r.left) / r.width - .5) * 16}deg) rotateX(${((e.clientY - r.top) / r.height - .5) * -12}deg)`; });
@@ -100,7 +109,7 @@ const tilt = (box, el) => {
 
 // ---------- the sliding row of stock pictures ----------
 function carousel(on, start = 0) {
-  const N = ART.length, row = h('div', { className: 'flow', tabIndex: 0, role: 'listbox', 'aria-label': 'Stock pictures' }), name = h('b', { 'aria-live': 'polite' }), cards = ART.map(([id, n]) => h('div', { className: 'fc', role: 'option', 'aria-label': n }, h('img', { src: artUrl(id), alt: '', decoding: 'async', draggable: false })));
+  const N = ART.length, row = h('div', { className: 'flow', tabIndex: 0, role: 'listbox', 'aria-label': 'Stock pictures' }), name = h('b', { 'aria-live': 'polite' }), cards = ART.map(([id, n]) => h('div', { className: 'fc', role: 'option', 'aria-label': n }, h('img', { src: smallUrl(id), alt: '', decoding: 'async', draggable: false })));
   let pos = start, to = start, raf = 0, picked = -1, last = 0, grab = null, wheel = 0, sliding = false;
   const bar = h('input', { type: 'range', min: 0, max: N - 1, step: .01, value: start, 'aria-label': 'Slide through the pictures', oninput: e => { sliding = true; to = +e.target.value; go(); }, onchange: () => { sliding = false; to = Math.round(to); go(); } }); row.append(...cards);
   const draw = () => cards.forEach((c, i) => {
@@ -181,15 +190,33 @@ function detail(body, d, q, trackId, back, fresh, missed) {
   const t = eng.track(trackId), art = poster(q, 4), stage = h('div', { className: 'stage' }, h('div', { className: 'orb1' }), h('div', { className: 'orb2' }), art); tilt(stage, art); let sure = false;
   const keep = async () => { if (!fresh) return true; try { if (!(await listPresets()).some(x => x.name === q.name && same(x, q))) await put(q); fresh = false; return true; } catch (e) { toast('Could not save it: ' + e.message, 5000); return false; } };
   const del = btn('Delete', async () => { if (!sure) { sure = true; del.textContent = 'Tap again to delete'; del.classList.add('danger'); return; } try { await remove(q.id); toast(q.name + ' deleted'); back(); } catch (e) { toast('Could not delete it: ' + e.message, 5000); } });
-  body.className = 'pub one'; body.replaceChildren(head(fresh ? 'New preset' : 'Preset', fresh ? 'From your file' : 'My presets', () => d.close(), back ? btn('‹ Back', back, { className: 'flat' }) : null), h('div', { className: 'two' }, h('div', { className: 'left' }, stage), h('div', { className: 'right info' }, h('h3', {}, q.name), q.by ? h('p', { className: 'dim' }, 'by ' + q.by) : null, q.about ? h('p', {}, q.about) : null, h('div', { className: 'tags lg' }, chips(q).map(x => h('i', {}, x))), missed ? h('p', { className: 'bad' }, missed === 1 ? '1 effect in it needs a newer Emberdeck and is left out.' : missed + ' effects in it need a newer Emberdeck and are left out.') : null,
+  body.className = 'pub one'; body.replaceChildren(head(fresh ? 'New preset' : 'Preset', fresh ? 'From your file' : 'Saved on this device', () => d.close(), back ? btn('‹ Back', back, { className: 'flat' }) : null), h('div', { className: 'two' }, h('div', { className: 'left' }, stage), h('div', { className: 'right info' }, h('h3', {}, q.name), q.by ? h('p', { className: 'dim' }, 'by ' + q.by) : null, q.about ? h('p', {}, q.about) : null, h('div', { className: 'tags lg' }, chips(q).map(x => h('i', {}, x))), missed ? h('p', { className: 'bad' }, missed === 1 ? '1 effect in it needs a newer Emberdeck and is left out.' : missed + ' effects in it need a newer Emberdeck and are left out.') : null,
     h('div', { className: 'acts' }, t ? btn('Use on ' + t.name, async () => { await keep(); applyPreset(trackId, q); d.close(); }, { className: 'go lg' }) : null, fresh ? btn('Save to My presets', async () => { if (await keep()) { toast('Saved to My presets'); d.close(); } }, { className: 'lg' }) : btn('Export .embrfx', () => exportPreset(q), { className: 'lg' }), fresh ? null : h('div', { className: 'row' }, btn('Edit', () => { d.close(); publishDialog({ fx: q.fx, tune: q.tune }, q); }), del)))));
 }
-export async function presetShelf(trackId) {
-  const { d, body } = shell('My presets', 'shelf'), all = async () => {
-    let l; try { l = await listPresets(); } catch (e) { l = []; toast('Could not open your presets: ' + e.message, 5000); } if (!d.open) return; body.className = 'pub shelf';
-    const up = btn('Upload Preset', async () => { const [f] = await chooseFile('.embrfx'); if (f) try { const { q, missed } = await unpack(f); if (d.open) detail(body, d, q, trackId, all, true, missed); } catch (e) { toast(e.message, 5000); } });
-    body.replaceChildren(head('My presets', l.length ? `${l.length} on this device` : 'Nothing here yet', () => d.close(), up), l.length ? h('div', { className: 'shelfgrid' }, l.map((q, i) => h('button', { style: `--i:${Math.min(i, 12)}`, 'aria-label': q.name, onclick: () => detail(body, d, q, trackId, all) }, poster(q, 2)))) : h('p', { className: 'dim empty' }, 'Change some effects or autotune on a track, then open Presets and choose Publish my preset.'));
-  }; await all(); return d;
+let lastTab = 'All';
+// All presets as posters: pick one, then Use preset. Remove preset takes it off the track again.
+export async function presetBrowser(trackId) {
+  const { d, body } = shell('Presets', 'browse'), GROUPS = Object.keys(RACKS), stock = GROUPS.flatMap(g => Object.entries(RACKS[g]).map(([name, l]) => ({ id: 'in:' + g + name, name, group: g, fx: cleanFx(l).fx, tune: null }))); let mine = [], sel = null, find = '', cards = new Map(), turn = 0;
+  const T = () => eng.track(trackId), on = () => { const t = T(); if (!hasPreset(t)) return null; const now = JSON.stringify(fromTrack(t).fx), l = [...mine, ...stock].filter(q => JSON.stringify(q.fx) === now); return l.find(q => q.name === t.preset?.name) || l[0] || null; };
+  const grid = h('div', { className: 'shelfgrid', role: 'group', 'aria-label': 'Presets' }), tabs = h('div', { className: 'chips' }), what = h('div', { className: 'grow what' }), use = btn('Use preset', () => { if (sel) { applyPreset(trackId, sel); d.close(); } }, { className: 'go lg use' }), more = btn('Details', () => detail(body, d, sel, trackId, open), { className: 'lg', title: 'Export, edit or delete it' }), rm = btn('Remove preset', () => { removePreset(trackId); mark(); }, { className: 'lg rm', title: 'Takes the preset off this track' });
+  const mark = () => {
+    const now = on(); for (const [id, c] of cards) { c.classList.toggle('sel', id === sel?.id); c.setAttribute('aria-pressed', String(id === sel?.id)); c.classList.toggle('now', id === now?.id); }
+    use.disabled = !sel || !T(); more.hidden = !sel || sel.id.startsWith('in:'); rm.disabled = !hasPreset(T()); what.replaceChildren(...(sel ? [h('b', {}, sel.name), h('small', { className: 'dim' }, chips(sel).join(', '))] : [h('span', { className: 'dim' }, 'Pick a preset')]));
+  };
+  const show = () => {
+    const s = find.toLowerCase(), hit = q => !s || (q.name + ' ' + (q.group || 'my presets') + ' ' + (q.by || '') + ' ' + chips(q).join(' ')).toLowerCase().includes(s), l = [...(lastTab === 'All' || lastTab === 'My presets' ? mine : []), ...stock.filter(q => lastTab === 'All' || q.group === lastTab)].filter(hit);
+    tabs.replaceChildren(...['All', 'My presets', ...GROUPS].map(g => btn(g, () => { lastTab = g; show(); }, { className: lastTab === g ? 'on' : '' }))); cards = new Map(l.map((q, i) => [q.id, h('button', { className: i < 10 ? 'in' : '', style: `--i:${i}`, 'aria-label': q.name, onclick: () => { sel = q; mark(); }, ondblclick: () => use.click() })])); const jobs = l.map(q => [cards.get(q.id), q]), run = ++turn;
+    (function some() { if (run !== turn || !d.open) return; const t0 = performance.now(); do { const [c, q] = jobs.shift() || []; if (c) c.append(q.group ? builtPoster(q) : poster(q, 2)); } while (jobs.length && performance.now() - t0 < 5); if (jobs.length) requestAnimationFrame(some); })();
+    grid.replaceChildren(...(l.length ? cards.values() : [h('p', { className: 'dim empty' }, s ? 'Nothing found. Try another word.' : 'Nothing here yet. Change some effects or autotune on a track, then choose Publish mine.')])); grid.scrollTop = 0; mark();
+  };
+  const search = h('input', { type: 'search', placeholder: 'Search presets', 'aria-label': 'Search presets', oninput: e => { find = e.target.value.trim(); if (find) lastTab = 'All'; show(); } });
+  async function open() {
+    try { mine = await listPresets(); } catch (e) { mine = []; toast('Could not open your presets: ' + e.message, 5000); } if (!d.open) return; const t = T(); sel = [...mine, ...stock].find(q => q.id === sel?.id) || on(); body.className = 'pub browse';
+    const up = btn('Upload Preset', async () => { const [f] = await chooseFile('.embrfx'); if (f) try { const { q, missed } = await unpack(f); if (d.open) detail(body, d, q, trackId, open, true, missed); } catch (e) { toast(e.message, 5000); } });
+    const pub = t && isCustom(t) ? [btn('Publish mine', () => { d.close(); publishDialog(fromTrack(T())); }, { className: 'go' }), btn('Quick save', async () => { const n = await ask('Save preset', 'Name', 'My preset', { type: 'text', maxLength: 40 }); if (n && T()) try { await quickSave(T(), n); if (d.open) { lastTab = 'My presets'; open(); } } catch (e) { toast('Could not save it: ' + e.message, 5000); } })] : [];
+    body.replaceChildren(head('Presets', t ? 'For ' + t.name : 'Add a track first', () => d.close()), h('div', { className: 'tools' }, search, ...pub, up), tabs, grid, h('footer', {}, rm, what, more, use)); show(); if (sel) cards.get(sel.id)?.scrollIntoView({ block: 'nearest' });
+  }
+  await open(); return d;
 }
 // Shows what is in a .embrfx file before anything changes in your song.
 export async function openPreset(f, trackId) { try { const { q, missed } = await unpack(f), { d, body } = shell('New preset'); detail(body, d, q, trackId, null, true, missed); return true; } catch (e) { toast(`Could not open ${f.name}: ${e.message}`, 5000); return false; } }
