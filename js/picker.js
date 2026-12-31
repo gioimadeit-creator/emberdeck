@@ -32,9 +32,12 @@ export function soundPicker(track, use) {
     const at = new Map(), off = e => { const k = at.get(e.pointerId); if (!k) return; k.classList.remove('dn'); at.delete(e.pointerId); lift(e.pointerId); }, on = e => { const k = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.insfoot [data-m]') || null; if (k === (at.get(e.pointerId) || null)) return; off(e); if (k) { at.set(e.pointerId, k); k.classList.add('dn'); press(+k.dataset.m, e.pointerId); } };
     pn.onpointerdown = e => { pn.setPointerCapture(e.pointerId); quiet(); on(e); }; pn.onpointermove = e => { if (at.has(e.pointerId)) on(e); }; pn.onpointerup = pn.onpointercancel = off; return pn;
   }
+  let homeAt = null;
   function pickOne(n) {
-    cards.get(sel)?.classList.remove('sel'); sel = n; cards.get(n)?.classList.add('sel'); for (const [k, c] of cards) c.setAttribute('aria-pressed', String(k === n)); const I = info(drum, n);
-    foot.replaceChildren(picture(I.pic, I.cat, n), h('div', { className: 'who' }, h('b', {}, n), h('small', {}, I.about)), drum ? h('div', { className: 'tries' }, PADS.map((p, i) => h('button', { disabled: I === EMPTY, onpointerdown: () => { quiet(); press(i, 'd' + i); } }, I === EMPTY ? 'Empty' : (I.names || PADS)[i]))) : piano(I.home), h('div', { className: 'do' }, btn(drum ? 'Use this kit' : 'Use this', () => done(n), { className: 'go' }), btn('Credits', credits, { className: 'flat', title: 'Who recorded these sounds' })));
+    cards.get(sel)?.classList.remove('sel'); cards.get(sel)?.setAttribute('aria-pressed', 'false'); sel = n; cards.get(n)?.classList.add('sel'); cards.get(n)?.setAttribute('aria-pressed', 'true'); const I = info(drum, n), at = drum ? n : Math.round((I.home - 3) / 12);
+    // Same keys as before: only the name and picture change, so nothing flickers.
+    if (foot.firstChild && at === homeAt) { foot.firstChild.replaceWith(picture(I.pic, I.cat, n)); foot.querySelector('.who b').textContent = n; foot.querySelector('.who small').textContent = I.about; return; } homeAt = at;
+    foot.replaceChildren(picture(I.pic, I.cat, n), h('div', { className: 'who' }, h('b', {}, n), h('small', {}, I.about)), drum ? h('div', { className: 'tries' }, PADS.map((p, i) => h('button', { disabled: I === EMPTY, onpointerdown: () => { quiet(); press(i, 'd' + i); } }, I === EMPTY ? 'Empty' : (I.names || PADS)[i]))) : piano(I.home), h('div', { className: 'do' }, btn(drum ? 'Use this kit' : 'Use this', () => done(sel), { className: 'go' }), btn('Credits', credits, { className: 'flat', title: 'Who recorded these sounds' })));
   }
   const done = n => { d.close(); use(n); };
   function show(top = true) {

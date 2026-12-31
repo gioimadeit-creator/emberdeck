@@ -11,6 +11,11 @@ function wetDry(ctx) { const i = G(ctx), o = G(ctx), d = G(ctx), w = G(ctx); i.c
 function lfo(ctx, rate, amt, ...to) { const o = ctx.createOscillator(), g = G(ctx, amt); o.frequency.value = rate; o.connect(g); to.forEach(t => g.connect(t)); o.start(); return { o, g }; }
 const worklet = (ctx, name, p) => { const n = new AudioWorkletNode(ctx, name, { processorOptions: p, outputChannelCount: [2] }); return { in: n, out: n, set: q => n.port.postMessage({ ...q }) }; };
 
+// While something plays, a changed setting glides to its new value. A jump would be heard as a click.
+const VAL = Object.getOwnPropertyDescriptor(AudioParam.prototype, 'value'), aim = new WeakMap(); let gliding = null;
+Object.defineProperty(AudioParam.prototype, 'value', { ...VAL, set(v) { if (gliding === null) { VAL.set.call(this, v); return; } if (Math.abs((aim.get(this) ?? VAL.get.call(this)) - v) < 1e-6) return; aim.set(this, v); this.setTargetAtTime(v, gliding, .012); } });
+export const glide = (ctx, fn) => { if (ctx instanceof OfflineAudioContext) return fn(); gliding = ctx.currentTime; try { fn(); } finally { gliding = null; } };
+
 const curves = {};
 export function curve(type, amt) {
   const key = type + amt.toFixed(2); if (curves[key]) return curves[key];

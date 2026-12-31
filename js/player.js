@@ -1,6 +1,6 @@
 // Emberdeck's playback system. It picks how much sound to prepare ahead, keeps time away from the page,
 // watches for dropouts, and handles Bluetooth headphones, which need a bigger buffer and a separate microphone.
-export const LEVELS = [['Fastest', 'interactive'], ['Balanced', .05], ['Steady', .12], ['Steadiest', .25]];
+export const LEVELS = [['Fastest', 'interactive'], ['Fast', .03], ['Balanced', .06], ['Steady', .12], ['Steadiest', .25]];
 const BT = /bluetooth|hands-?free|\bhfp\b|\bag audio\b|airpod|\bbuds\b|earbuds|galaxy buds|\bbeats\b|\bwh-|\bwf-|quietcomfort|\bbose\b|\bjabra\b|\bjbl\b|soundcore|\btws\b|wireless head/i, NOTMIC = /stereo mix|what u hear|line in|virtual|loopback|monitor of/i;
 const clean = l => (l || '').replace(/^(Default|Communications) - /, '').replace(/ \(Bluetooth\)$/, '');
 export const wirelessName = l => BT.test(l || '');
@@ -29,7 +29,7 @@ export const player = {
   // ---- buffer ----
   key() { return this.outLabel() || 'any'; },
   // A browser may hide what you listen with. Then it could be Bluetooth, so the buffer is never the smallest one.
-  want(ctx) { if (this.mode !== 'auto') return +this.mode; return Math.min(3, Math.max(this.wireless(ctx) || !this.outs.some(o => o.label) ? 1 : 0, this.heavy, this.raised[this.key()] || 0)); },
+  want(ctx) { if (this.mode !== 'auto') return +this.mode; return Math.min(4, Math.max(this.wireless(ctx) || !this.outs.some(o => o.label) ? 1 : 0, this.heavy, this.raised[this.key()] || 0)); },
   open() { this.level = this.want(); const c = new AudioContext({ latencyHint: LEVELS[this.level][1], sampleRate: 48000 }); if (this.out && c.setSinkId) c.setSinkId(this.out).catch(() => { this.out = ''; }); this.reset(); return c; },
   // Windows often leaves out the time the radio link itself takes. This is a usual value; Measure replaces it.
   radio(ctx) { const a = this.air[this.key()]; if (a != null && this.wireless(ctx)) return a; return this.wireless(ctx) && (ctx.outputLatency || 0) < .1 && !/iPhone|iPad|Mac/.test(navigator.userAgent) ? .15 : 0; },
@@ -48,7 +48,7 @@ export const player = {
     const lost = (p - m.p) - (c - m.c), bad = (p - m.p < 6 && lost > .05 + (ctx.baseLatency || 0) * 1.5) || gaps - m.gaps > 1; this.mark = { p, c, gaps }; if (bad) this.drops++; this.slow = bad ? this.slow + 1 : Math.max(0, this.slow - .25);
     return this.slow >= 2;
   },
-  raise() { if (this.mode !== 'auto' || this.level >= 3) return false; this.raised[this.key()] = this.level + 1; this.slow = 0; return true; },
+  raise() { if (this.mode !== 'auto' || this.level >= 4) return false; this.raised[this.key()] = this.level + 1; this.slow = 0; return true; },
   // ---- helper thread ----
   start(ms) { this.w.postMessage({ tick: ms }); }, stop() { this.w.postMessage({ tick: 0 }); },
 };

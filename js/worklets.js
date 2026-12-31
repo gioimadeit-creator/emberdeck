@@ -38,12 +38,12 @@ class Crush extends AudioWorkletProcessor {
   }
 }
 class Limit extends AudioWorkletProcessor {
-  constructor(o) { super(); this.p = o.processorOptions; this.port.onmessage = e => this.p = e.data; this.L = Math.round(sampleRate * .004); this.b = [new Float32Array(this.L), new Float32Array(this.L)]; this.i = 0; this.g = 1; this.pk = 0; this.h = 0; }
+  constructor(o) { super(); this.p = o.processorOptions; this.port.onmessage = e => this.p = e.data; this.L = Math.round(sampleRate * .004); this.b = [new Float32Array(this.L), new Float32Array(this.L)]; this.i = 0; this.g = 1; this.pk = 0; this.h = 0; this.D = Math.pow(10, this.p.drive / 20); }
   process(i, o) {
-    const a = i[0], b = o[0], cl = Math.pow(10, this.p.ceil / 20), dr = Math.pow(10, this.p.drive / 20), at = 1 - Math.exp(-5 / this.L), rl = 1 - Math.exp(-1 / (sampleRate * .09));
+    const a = i[0], b = o[0], cl = Math.pow(10, this.p.ceil / 20), D2 = Math.pow(10, this.p.drive / 20), ds = 1 / (sampleRate * .02), at = 1 - Math.exp(-5 / this.L), rl = 1 - Math.exp(-1 / (sampleRate * .09));
     for (let s = 0; s < b[0].length; s++) {
-      let v = 0; for (const c of a) v = Math.max(v, Math.abs(c[s] * dr));
-      if (v >= this.pk) { this.pk = v; this.h = this.L * 2; } else if (this.h > 0) this.h--; else this.pk = Math.max(v, this.pk * .995);
+      const dr = this.D += (D2 - this.D) * ds; let v = 0; for (const c of a) v = Math.max(v, Math.abs(c[s] * dr));
+      if (v >= this.pk) { this.pk = v; this.h = sampleRate * .014; } else if (this.h > 0) this.h--; else this.pk = Math.max(v, this.pk * .995);
       const t = this.pk > cl ? cl / this.pk : 1; this.g += (t - this.g) * (t < this.g ? at : rl);
       for (let c = 0; c < b.length; c++) { const y = this.b[c][this.i] * this.g; b[c][s] = y > cl ? cl : y < -cl ? -cl : y; this.b[c][this.i] = a.length ? (a[c] || a[0])[s] * dr : 0; }
       this.i = (this.i + 1) % this.L;

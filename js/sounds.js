@@ -1,6 +1,6 @@
 // The synth sounds are made here. The recorded ones live in instruments.js.
 import { m2f, SCALES } from './dsp.js';
-import { REAL, REAL_KITS, load, playReal, realDrum } from './instruments.js';
+import { REAL, REAL_KITS, load, playReal, realDrum, hasFailed, isLoaded, hold } from './instruments.js';
 
 // o: oscillators [type, semitones, detune cents, level]; fm: [ratio, index, decay]; env a/d/s/r; f: [cutoff, Q, env octaves, decay]
 export const INSTRUMENTS = {
@@ -60,10 +60,10 @@ function playKept(ctx, dest, t, k) {
 }
 export function playNote(ctx, dest, t, dur, midi, vel, name) {
   if (dur != null && !(ctx instanceof OfflineAudioContext)) { const k = prepare(ctx.sampleRate, dur, midi, vel, name); if (k) return playKept(ctx, dest, t, k); }
-  let P = INSTRUMENTS[name] || INSTRUMENTS['Soft piano']; if (P.real) { const v = playReal(ctx, dest, t, dur, midi, vel, P); if (v) return v; load(P.real).catch(() => { }); P = INSTRUMENTS[P.alt]; } // a stand-in until the recording is here
+  let P = INSTRUMENTS[name] || INSTRUMENTS['Soft piano']; if (P.real) { const v = playReal(ctx, dest, t, dur, midi, vel, P); if (v) return v; const lost = hasFailed(P.real); load(P.real).catch(() => { }); if (!lost) return { off() { }, end: 0 }; P = INSTRUMENTS[P.alt]; } // silent until the recording is here; a stand-in only when it cannot be loaded
   const f0 = m2f(midi), amp = ctx.createGain(), src = [], total = P.o.reduce((s, o) => s + o[3], 0), pk = vel * .3 / Math.sqrt(total); let head = amp;
   t = Math.max(t, ctx.currentTime);
-  amp.gain.setValueAtTime(0, t); amp.gain.linearRampToValueAtTime(pk, t + P.a); amp.gain.setTargetAtTime(pk * P.s, t + P.a, P.d / 3); amp.connect(dest);
+  amp.gain.value = 0; amp.gain.setValueAtTime(0, t); amp.gain.linearRampToValueAtTime(pk, t + P.a); amp.gain.setTargetAtTime(pk * P.s, t + P.a, P.d / 3); amp.connect(dest);
   if (P.f) { const f = ctx.createBiquadFilter(), c = Math.min(16000, P.f[0] * Math.pow(2, (midi - 60) / 24) * (.6 + vel * .5)); f.type = 'lowpass'; f.Q.value = P.f[1]; f.frequency.setValueAtTime(Math.min(19000, c * Math.pow(2, P.f[2])), t); f.frequency.setTargetAtTime(c, t, P.f[3]); f.connect(amp); head = f; }
   for (const [ty, st, det, lv] of P.o) {
     const o = ctx.createOscillator(), g = ctx.createGain(), f = f0 * Math.pow(2, st / 12); o.type = ty; o.detune.value = det; g.gain.value = lv; o.frequency.setValueAtTime(f, t);
@@ -75,7 +75,7 @@ export function playNote(ctx, dest, t, dur, midi, vel, name) {
   if (P.n) { const n = ctx.createBufferSource(), g = ctx.createGain(); n.buffer = noiseBuf(); n.loop = true; g.gain.value = P.n * 3; n.connect(g).connect(head); src.push(n); }
   src.forEach(s => s.start(t));
   let ended = false;
-  const off = (at, quick) => { if (ended && !quick) return; ended = true; at = Math.max(at, ctx.currentTime); const r = quick ? .02 : P.r; amp.gain.cancelAndHoldAtTime(at); amp.gain.setTargetAtTime(0, at, r / 4); src.forEach(s => { try { s.stop(at + r * 1.6 + .02); } catch { } }); };
+  const off = (at, quick) => { if (ended && !quick) return; ended = true; at = Math.max(at, ctx.currentTime); const r = quick ? .02 : P.r; hold(amp.gain, at); amp.gain.setTargetAtTime(0, at, r / 4); src.forEach(s => { try { s.stop(at + r * 1.6 + .02); } catch { } }); };
   src[src.length - 1].onended = () => amp.disconnect();
   if (dur != null) off(t + Math.max(.03, dur));
   return { off, end: dur == null ? Infinity : t + dur + P.r * 2 };
@@ -89,8 +89,8 @@ export const KITS = {
 Object.assign(KITS, REAL_KITS); export const padName = (t, i) => t.pads[i].name || (t.kit === 'Empty pads' ? 'Pad ' + (i + 1) : (KITS[t.kit]?.names || PADS)[i]);
 const drumCache = {};
 export function drum(kit, pad) {
-  if (KITS[kit]?.real) { const b = realDrum(kit, pad); if (b) return b; load(KITS[kit].real).catch(() => { }); kit = 'Studio kit'; } const id = kit + pad; if (drumCache[id]) return drumCache[id];
-  const K = KITS[kit] || KITS['Studio kit'], sr = 44100, len = [K.k[2] * 3 + .1, .45, .45, .16, .7, .6, .1, .12][pad], n = Math.floor(sr * len), b = new AudioBuffer({ length: n, sampleRate: sr }), d = b.getChannelData(0);
+  if (KITS[kit]?.real) { const b = realDrum(kit, pad); if (b) return b; const lost = hasFailed(KITS[kit].real), here = isLoaded(KITS[kit].real); load(KITS[kit].real).catch(() => { }); if (!lost && !here) return null; kit = 'Studio kit'; } const id = kit + pad; if (drumCache[id]) return drumCache[id];
+  const K = KITS[kit] || KITS['Studio kit'], sr = 48000, len = [K.k[2] * 3 + .1, .45, .45, .16, .7, .6, .1, .12][pad], n = Math.floor(sr * len), b = new AudioBuffer({ length: n, sampleRate: sr }), d = b.getChannelData(0);
   let ph = 0, l1 = 0, l2 = 0, sd = 99 + pad; const rnd = () => (sd = (sd * 16807) % 2147483647) / 1073741823.5 - 1, TAU = 2 * Math.PI, hp = (x, c) => { l1 += (x - l1) * c; return x - l1; };
   for (let i = 0; i < n; i++) {
     const t = i / sr, w = rnd(); let v = 0;
@@ -102,8 +102,9 @@ export function drum(kit, pad) {
     else if (pad === 6) v = (Math.sin(TAU * 1720 * t) + Math.sin(TAU * 1050 * t) * .6) * Math.exp(-t * 90) * .7;
     else v = hp(w, .6) * Math.min(1, t * 60) * Math.exp(-t * 38) * .8;
     if (K.dirt) v = Math.tanh(v * (1 + K.dirt * 4)) * (1 - K.dirt * .3);
-    d[i] = v * .8 * Math.min(1, (n - i) / 200);
+    d[i] = v * .8 * Math.min(1, (n - i) / 1200);
   }
+  for (let i = 1, p = d[0]; i < n - 1; i++) { const c = d[i]; d[i] = c * .8 + (p + d[i + 1]) * .1; p = c; } // a touch softer on top, the tone these kits always had
   return drumCache[id] = b;
 }
 

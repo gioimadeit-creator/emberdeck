@@ -81,21 +81,23 @@ export const CREDITS = [['VCSL and VSCO 2 Community Edition', 'Versilian Studios
   .map(([set, by, licence, url, f]) => ({ set, by, licence, url, names: [...Object.keys(REAL), ...Object.keys(REAL_KITS)].filter(n => f(TABLE[(REAL[n] || REAL_KITS[n]).real].lib)) }));
 
 // ---------- loading ----------
-const VER = 1, packs = new Map(), going = new Map(); // packs: file -> { buf, at }
-export const isLoaded = file => packs.has(file);
+const VER = 2, PH = matchMedia('(pointer:coarse)').matches, failed = new Set(), packs = new Map(), going = new Map(); // packs: file -> { buf, at }
+export const isLoaded = file => packs.has(file), hasFailed = file => failed.has(file);
+// Browsers that lack cancelAndHoldAtTime (Firefox) carry on from the current value by themselves.
+export const hold = (prm, t) => prm.cancelAndHoldAtTime ? prm.cancelAndHoldAtTime(t) : prm.cancelScheduledValues(t);
 export const loader = { used: () => [], done: null }; // the engine fills these in
 export function load(file) {
   const p = packs.get(file); if (p) { packs.delete(file); packs.set(file, p); return Promise.resolve(p); } // newest last
   if (going.has(file)) return going.get(file);
   const job = (async () => {
     const r = await fetch(new URL(`../real/${file}.m4a?v=${VER}`, import.meta.url)); if (!r.ok) throw new Error('Could not load this sound');
-    const raw = await r.arrayBuffer(), dec = new OfflineAudioContext(1, 1, 44100), buf = await new Promise((ok, no) => { const q = dec.decodeAudioData(raw, ok, no); q?.catch?.(no); });
+    const raw = await r.arrayBuffer(), dec = new OfflineAudioContext(1, 1, raw.byteLength < (PH ? 4e5 : 16e5) ? 96000 : 48000), /* the browser changes pitch in a rough way that adds grit; twice the detail keeps it far too quiet to hear */ buf = await new Promise((ok, no) => { const q = dec.decodeAudioData(raw, ok, no); q?.catch?.(no); });
     // Every file begins with a tick at 0.05 s. Browsers add a different little gap in front, so this finds the true start.
     const d = buf.getChannelData(0), n = Math.min(d.length, buf.sampleRate * .112 | 0); let k = 0; for (let i = 0; i < n; i++) if (Math.abs(d[i]) > Math.abs(d[k])) k = i;
-    const p = { buf, at: k / buf.sampleRate - .05 }; packs.set(file, p);
+    const p = { buf, at: k / buf.sampleRate - .05 }; failed.delete(file); packs.set(file, p);
     const keep = new Set(loader.used()); for (const f of [...packs.keys()]) { if (packs.size <= 10) break; if (f !== file && !keep.has(f)) packs.delete(f); } // keeps phones from running out of memory
     return p;
-  })().finally(() => going.delete(file));
+  })().catch(e => { failed.add(file); throw e; }).finally(() => going.delete(file));
   going.set(file, job); job.then(() => loader.done?.(file), () => { }); return job;
 }
 export const fileOf = t => t.type === 'inst' ? REAL[t.inst]?.real : t.type === 'drum' ? REAL_KITS[t.kit]?.real : null;
@@ -109,10 +111,10 @@ export function playReal(ctx, dest, t, dur, midi, vel, I) {
   const T = TABLE[I.real], q = T.n.reduce((a, b) => Math.abs(b[0] - midi) < Math.abs(a[0] - midi) ? b : a), [root, at, len, ls, le] = q, s = ctx.createBufferSource(), g = ctx.createGain(), rate = Math.pow(2, (midi - root) / 12);
   t = Math.max(t, ctx.currentTime); s.buffer = P.buf; s.playbackRate.value = rate; let head = g;
   if (vel < .75) { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = .3; f.frequency.value = Math.min(18000, 1400 * Math.pow(2, vel * 4.6 + (midi - 60) / 30)); f.connect(g); head = f; } // softer notes are darker, like on the real thing
-  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(Math.pow(vel, 1.15) * T.g, t + .003); s.connect(head); g.connect(dest);
+  g.gain.value = 0; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(Math.pow(vel, 1.15) * T.g, t + .003); s.connect(head); g.connect(dest);
   const o = Math.max(0, P.at + at), loop = le > 0; if (loop) { s.loop = true; s.loopStart = o + ls; s.loopEnd = o + le; s.start(t, o); } else s.start(t, o, len);
   s.onended = () => g.disconnect(); let ended = false;
-  const off = (when, quick) => { if (ended && !quick) return; ended = true; when = Math.max(when, ctx.currentTime); const r = quick ? .02 : I.r; g.gain.cancelAndHoldAtTime(when); g.gain.setTargetAtTime(0, when, r / 4); try { s.stop(when + r * 1.6 + .02); } catch { } };
+  const off = (when, quick) => { if (ended && !quick) return; ended = true; when = Math.max(when, ctx.currentTime); const r = quick ? .02 : I.r; hold(g.gain, when); g.gain.setTargetAtTime(0, when, r / 4); try { s.stop(when + r * 1.6 + .02); } catch { } };
   if (dur != null) off(t + Math.max(.03, dur)); return { off, end: dur == null ? Infinity : t + dur + I.r * 2 };
 }
 const hits = new Map();
