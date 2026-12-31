@@ -13,6 +13,7 @@ import { soundPicker, soundCard } from './picker.js';
 import { timedPanel, prompter, refreshPrompter } from './lyrics.js';
 import { neer, neerDialog } from './neer.js';
 import { load as loadSound } from './instruments.js';
+import { listPresets, isCustom, fromTrack, applyPreset, publishDialog, presetShelf, openPreset, uploadPreset, quickSave } from './presets.js';
 
 alive();
 const V = { ppb: 26, sx: 0, sy: 0, row: 76, auto: 54, rul: 36, snap: 1, tab: 'edit', side: 'loops', typing: false, wide: !!localStorage.getItem('emberdeck-wide'), follow: true, oct: 60, sel: new Set(), clip: null, min: false };
@@ -113,7 +114,7 @@ function renderHeads() {
 function addTrack(type, extra) { eng.edit(p => { const t = newTrack(type, p.tracks.length, extra); p.tracks.push(t); eng.sel = t.id; }); const r = rows().pop(); if (r) scrollBy(0, Math.max(0, r.y + r.h + 60 - H)); }
 function trackMenu(e, t) {
   const i = S().tracks.indexOf(t), mv = d => eng.edit(p => { const i = p.tracks.indexOf(t); if (i < 0) return; p.tracks.splice(i, 1); p.tracks.splice(i + d, 0, t); });
-  menu(e.clientX, e.clientY, [{ t: 'Rename track', k: 'F2', do: () => renameTrack(t) }, ...(V.wide ? [] : [{ t: 'Volume and pan', k: 'T', do: () => setWide(true) }, { t: t.mute ? 'Unmute' : 'Mute', do: () => eng.edit(() => t.mute = !t.mute) }, { t: t.solo ? 'Stop solo' : 'Solo', do: () => eng.edit(() => t.solo = !t.solo) }]), { t: 'Fade in / out', do: () => fadeDialog(t) }, chorusItem(t), WEB && { t: t.auto.show ? 'Hide volume and pan curve' : 'Show volume and pan curve', do: () => eng.edit(() => t.auto.show = !t.auto.show) }, { t: 'Duplicate track', do: () => eng.edit(p => { const c = JSON.parse(JSON.stringify(t)); c.id = uid(); c.name += ' copy'; c.regions.forEach(r => r.id = uid()); c.fx.forEach(f => f.id = uid()); p.tracks.splice(p.tracks.indexOf(t) + 1, 0, c); }) }, i > 0 && { t: 'Move up', do: () => mv(-1) }, i < S().tracks.length - 1 && { t: 'Move down', do: () => mv(1) },
+  menu(e.clientX, e.clientY, [{ t: 'Rename track', k: 'F2', do: () => renameTrack(t) }, ...(V.wide ? [] : [{ t: 'Volume and pan', k: 'T', do: () => setWide(true) }, { t: t.mute ? 'Unmute' : 'Mute', do: () => eng.edit(() => t.mute = !t.mute) }, { t: t.solo ? 'Stop solo' : 'Solo', do: () => eng.edit(() => t.solo = !t.solo) }]), { t: 'Fade in / out', do: () => fadeDialog(t) }, chorusItem(t), { t: 'Upload Preset', do: () => uploadPreset(t.id) }, WEB && { t: t.auto.show ? 'Hide volume and pan curve' : 'Show volume and pan curve', do: () => eng.edit(() => t.auto.show = !t.auto.show) }, { t: 'Duplicate track', do: () => eng.edit(p => { const c = JSON.parse(JSON.stringify(t)); c.id = uid(); c.name += ' copy'; c.regions.forEach(r => r.id = uid()); c.fx.forEach(f => f.id = uid()); p.tracks.splice(p.tracks.indexOf(t) + 1, 0, c); }) }, i > 0 && { t: 'Move up', do: () => mv(-1) }, i < S().tracks.length - 1 && { t: 'Move down', do: () => mv(1) },
     { t: 'Change color', do: () => colorDialog(t) }, { t: 'Bounce to audio', do: () => bounce(t) }, '-', { t: 'Delete track', do: () => eng.edit(p => { p.tracks = p.tracks.filter(x => x.id !== t.id); if (eng.sel === t.id) eng.sel = p.tracks[0]?.id || null; }) }]);
 }
 function colorDialog(t) {
@@ -302,7 +303,7 @@ const importFiles = async () => addFiles(await chooseFile('audio/*,.mid,.midi,.w
 async function addFiles(files, at, t) {
   await eng.wake(); for (const f of files) {
     try {
-      const ab = await f.arrayBuffer(); if (/\.(embr|zip)$/i.test(f.name)) { eng.load(unpackProject(ab)); continue; } const nm = f.name.replace(/\.\w+$/, '');
+      if (/\.embrfx$/i.test(f.name)) { await openPreset(f, ((t && eng.track(t.id)) || eng.track())?.id); continue; } const ab = await f.arrayBuffer(); if (/\.(embr|zip)$/i.test(f.name)) { eng.load(unpackProject(ab)); continue; } const nm = f.name.replace(/\.\w+$/, '');
       if (/\.midi?$/i.test(f.name)) { const ts = midi(ab); if (!ts.length) throw new Error('no notes in it'); eng.edit(p => ts.forEach((notes, i) => { const n = newTrack('inst', p.tracks.length, { name: nm + ' ' + (i + 1) }), len = Math.ceil(Math.max(...notes.map(q => q.b + q.d)) / p.sig) * p.sig; n.regions.push({ id: uid(), name: nm, start: at, len, clip: len, notes }); p.tracks.push(n); eng.sel = n.id; })); continue; }
       toast('Loading ' + f.name + '…', 0); const id = await eng.decode(ab); eng.edit(p => { let q = t && t.type === 'audio' && files.length === 1 ? eng.track(t.id) : null; if (!q) { q = newTrack('audio', p.tracks.length, { name: nm }); p.tracks.push(q); } q.regions.push(aud(id, at, nm)); eng.sel = q.id; }); toast('Added ' + f.name);
     } catch (e) { toast(`Could not open ${f.name}: ${e.message}`, 5000); }
@@ -508,8 +509,13 @@ const INFO = { eq: 'Shape every part of the sound', filter: 'Close off the lows 
 function pFx() {
   const t = eng.track(); if (!t) return none('Add a track first.');
   const addFx = () => fxPicker(k => { eng.edit(() => t.fx.push({ id: uid(), type: k, on: true, p: defaults(k) })); const l = $('.fxs')?.lastElementChild; l?.scrollIntoView({ inline: 'end', block: 'nearest' }); });
-  const mine = () => JSON.parse(localStorage.getItem('emberdeck-racks') || '{}'), use = l => eng.edit(() => t.fx = l.map(([k, p]) => ({ id: uid(), type: k, on: true, p: { ...defaults(k), ...p } })));
-  const presets = e => { const r = e.target.getBoundingClientRect(), m = mine(); menu(r.left, r.bottom, [...Object.entries(RACKS).flatMap(([g, l]) => [{ head: g }, ...Object.entries(l).map(([n, c]) => ({ t: n, do: () => use(c) }))]), Object.keys(m).length && { head: 'My presets' }, ...Object.entries(m).map(([n, c]) => ({ t: n, do: () => use(c) })), '-', t.fx.length && { t: 'Save this chain as a preset', do: async () => { const n = await ask('Save preset', 'Name', 'My preset', { type: 'text' }); if (n) { const m = mine(); m[n] = t.fx.map(f => [f.type, f.p]); localStorage.setItem('emberdeck-racks', JSON.stringify(m)); toast('Preset saved'); } } }]); };
+  const use = l => eng.edit(() => t.fx = l.map(([k, p]) => ({ id: uid(), type: k, on: true, p: { ...defaults(k), ...p } })));
+  const presets = async e => {
+    const r = e.target.getBoundingClientRect(); let m = []; try { m = await listPresets(); } catch (e) { console.warn(e); } const q = eng.track(t.id); if (!q) return; const own = isCustom(q);
+    const quick = async () => { const n = await ask('Save preset', 'Name', 'My preset', { type: 'text', maxLength: 40 }), x = eng.track(t.id); if (n && x) quickSave(x, n).catch(e => toast('Could not save it: ' + e.message, 5000)); };
+    menu(r.left, r.bottom, [own && { t: 'Publish my preset', do: () => { const x = eng.track(t.id); if (x) publishDialog(fromTrack(x)); } }, own && { t: 'Quick save', do: quick }, !own && { head: 'Change any effect to publish your own' }, { t: 'Upload Preset', do: () => uploadPreset(t.id) },
+      { t: 'My presets', k: m.length ? String(m.length) : '', do: () => presetShelf(t.id) }, m.length && { head: 'Newest of mine' }, ...m.slice(0, 5).map(x => ({ t: x.name, do: () => applyPreset(t.id, x) })), '-', ...Object.entries(RACKS).flatMap(([g, l]) => [{ head: g }, ...Object.entries(l).map(([n, c]) => ({ t: n, do: () => use(c) }))])]);
+  };
   return [h('div', { className: 'row', style: 'margin-bottom:10px' }, btn('+ Add effect', addFx, { className: 'go' }), btn('Presets', presets), t.fx.length ? btn('Remove all', () => eng.edit(() => t.fx = [])) : h('span', { className: 'dim' }, 'No effects on this track yet. Presets are a quick way to start.')),
     h('div', { className: 'fxs' }, liveCard(t), t.fx.map((f, i) => {
       const F = FX[f.type]; if (!F) return h('div', { className: 'fx off' }, h('strong', {}, 'Effect from a newer Emberdeck'), h('span', { className: 'dim' }, 'Update Emberdeck to use it.')); const body = fxBody(t, f, wide(), 150, (k, v) => { const s = card?.querySelector('select[title="' + body.names[k] + '"]'); if (s) s.value = v; }), mv = d => eng.edit(() => { t.fx.splice(i, 1); t.fx.splice(i + d, 0, f); }); if (f.on) vis.push(body.draw); else body.draw();
