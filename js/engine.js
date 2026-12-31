@@ -1,10 +1,11 @@
 import { SCALES } from './dsp.js';
 import { FX, defaults, makeMaster } from './fx.js';
-import { playNote, drum } from './sounds.js';
+import { playNote, drum, prepare } from './sounds.js';
 import { loader, loadAll, ready, filesOf, fileOf, load as loadSound } from './instruments.js';
 import { apply } from './sync.js';
 import { player, Take, fit, resample } from './player.js';
 
+const PHONE = /iPhone|iPad|Android/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 export const uid = () => Math.random().toString(36).slice(2, 10);
 export const COLORS = ['#43c553', '#f4483c', '#9264f5', '#2c9df2', '#f2b01e', '#ec5fa8', '#24c4ae', '#ff8a3d'];
 export const buffers = new Map(); // id -> AudioBuffer
@@ -56,9 +57,9 @@ export class Graph {
   setFast(v) { if (v === this.fast) return; this.fast = v; this.bus.disconnect(); this.bus.connect(v ? this.byp : this.master.in); }
   tap(node, size = 2048) { const a = this.ctx.createAnalyser(); a.fftSize = size; a.smoothingTimeConstant = .75; node.connect(a); return a; }
   drop(n) { n.gate.disconnect(); n.inp.disconnect(); n.fx.forEach(f => { f.out.disconnect(); f.dispose && f.dispose(); }); }
-  silence() {
-    for (const s of this.live) s.kill(); this.live.clear(); const now = this.ctx.currentTime;
-    for (const n of this.t.values()) { const o = n.src; o.gain.setTargetAtTime(0, now, .004); setTimeout(() => o.disconnect(), 60); n.src = this.ctx.createGain(); n.src.connect(n.inp); for (const [g, v] of [[n.av.gain, 1], [n.ap.pan, 0]]) { g.cancelScheduledValues(now); g.setTargetAtTime(v, now, .01); } if (n.faded) { n.fd.gain.cancelScheduledValues(now); n.fd.gain.setTargetAtTime(1, now + 3, .3); } } // waits, so echoes left over from a fade-out stay quiet
+  silence(only) { // only: just these tracks, while the others play on
+    for (const s of this.live) if (!only || only.has(s.t)) { s.kill(); this.live.delete(s); } const now = this.ctx.currentTime;
+    for (const [id, n] of this.t) { if (only && !only.has(id)) continue; const o = n.src; o.gain.setTargetAtTime(0, now, .004); setTimeout(() => o.disconnect(), 60); n.src = this.ctx.createGain(); n.src.connect(n.inp); for (const [g, v] of [[n.av.gain, 1], [n.ap.pan, 0]]) { g.cancelScheduledValues(now); g.setTargetAtTime(v, now, .01); } if (n.faded) { n.fd.gain.cancelScheduledValues(now); n.fd.gain.setTargetAtTime(1, now + 3, .3); } } // waits, so echoes left over from a fade-out stay quiet
   }
   unfade(id) { const n = this.t.get(id), now = this.ctx.currentTime; if (n && n.faded) { n.fd.gain.cancelScheduledValues(now); n.fd.gain.setTargetAtTime(1, now, .005); n.faded = false; } }
   hit(t, midi, vel, when, dur) { // one note or pad
@@ -66,9 +67,9 @@ export class Graph {
     if (t.type === 'drum') {
       const pad = t.pads[midi] || { vol: 1, tune: 0 }, b = pad.buf ? buffers.get(pad.buf) : t.kit === 'Empty pads' ? null : drum(t.kit, midi); if (!b) return null;
       const s = this.ctx.createBufferSource(), g = this.ctx.createGain(); s.buffer = b; s.playbackRate.value = Math.pow(2, pad.tune / 12); g.gain.value = vel * pad.vol; s.connect(g).connect(n.src); s.start(Math.max(when, this.ctx.currentTime));
-      const h = { kill: () => { try { s.stop(); } catch { } }, off() { }, end: when + b.duration / s.playbackRate.value }; this.live.add(h); return h;
+      const h = { t: t.id, kill: () => { try { s.stop(); } catch { } }, off() { }, end: when + b.duration / s.playbackRate.value }; this.live.add(h); return h;
     }
-    const v = playNote(this.ctx, n.src, when, dur, midi, vel, t.inst), h = { kill: () => v.off(0, true), off: at => { v.off(at); h.end = at + 4; }, end: v.end }; this.live.add(h); return h;
+    const v = playNote(this.ctx, n.src, when, dur, midi, vel, t.inst), h = { t: t.id, kill: () => v.off(0, true), off: at => { v.off(at); h.end = at + 4; }, end: v.end }; this.live.add(h); return h;
   }
   // Schedules beats [from, to). t0 is the context time of `from`; fresh means playback begins or wraps here.
   schedule(p, from, to, t0, end, fresh, skip) {
@@ -85,14 +86,14 @@ export class Graph {
         if (r.mute || r.id === skip) continue; const rs = r.start, re = rs + regionLen(r, p.bpm); if (re <= from + 1e-6 || rs >= to) continue;
         if (r.buf) {
           if (rs < from - 1e-6 && !fresh) continue; const b = buffers.get(r.buf); if (!b) continue;
-          const s = Math.max(rs, from), e = Math.min(re, end), T = Math.max(0, at(s) - lat), src = this.ctx.createBufferSource(), g = this.ctx.createGain(), o = (s - rs) * spb, D = r.dur, fi = Math.max(.003, r.fi || 0), fo = Math.max(.003, r.fo || 0);
-          const env = x => (r.gain ?? 1) * Math.max(0, Math.min(1, x / fi, (D - x) / fo)); src.buffer = b; g.gain.setValueAtTime(env(o), T);
+          const s = Math.max(rs, from), e = Math.min(re, end), T0 = Math.max(0, at(s) - lat), late = Math.max(0, now + .005 - T0), T = T0 + (late > .006 ? late : 0), src = this.ctx.createBufferSource(), g = this.ctx.createGain(), o = (s - rs) * spb + T - T0, D = r.dur, fi = Math.max(.003, r.fi || 0), fo = Math.max(.003, r.fo || 0);
+          const env = x => (r.gain ?? 1) * Math.max(0, Math.min(1, x / fi, (D - x) / fo)); src.buffer = b; if (T - T0 >= (e - s) * spb) continue; g.gain.setValueAtTime(env(o), T); // a clip that starts late joins in at the right spot
           for (const x of [fi, D - fo, D].sort((a, b) => a - b)) if (x > o) g.gain.linearRampToValueAtTime(env(x), T + x - o);
-          src.connect(g).connect(n.src); src.start(T, r.off + o, Math.max(0, (e - s) * spb)); this.live.add({ kill: () => { try { src.stop(); } catch { } }, end: T + (e - s) * spb });
+          src.connect(g).connect(n.src); src.start(T, r.off + o, Math.max(0, (e - s) * spb - T + T0)); this.live.add({ t: t.id, kill: () => { try { src.stop(); } catch { } }, end: T + (e - s) * spb });
         } else {
           const clip = r.clip || r.len, base = rs - (r.nOff || 0), k0 = Math.max(0, Math.floor((from - base) / clip) - 1), k1 = Math.ceil((Math.min(to, re) - base) / clip);
           for (let k = k0; k <= k1; k++) for (const q of r.notes) {
-            if (q.b >= clip) continue; const b = base + k * clip + q.b; if (b < from - 1e-6 || b >= to - 1e-6 || b < rs - 1e-6 || b >= re - 1e-6) continue;
+            if (q.b >= clip) continue; const b = base + k * clip + q.b; if (b < from - 1e-6 || b >= to - 1e-6 || b < rs - 1e-6 || b >= re - 1e-6 || at(b) < now - .12) continue; // after a stall, missed notes are left out, not played all at once
             this.hit(t, q.p, q.v, at(b), Math.min(q.d, re - b) * spb);
           }
         }
@@ -124,25 +125,39 @@ class Engine {
   }
   async route() { await player.look(); const k = this.routeKey(); if (k === this.routed) return; this.routed = k; this.emit('route'); if (this.recording || !(this.playing || this.mic)) this.stale = true; else await this.rebuild().catch(() => { this.stale = true; }); }
   guard() {
+    if (this.playing && !this.asio && !this.building && this.ctx.state !== 'running' && this.ctx.state !== 'closed') this.ctx.resume().catch(() => { }); // a phone call or a headset reconnecting pauses the sound
+    if (!this.playing && !this.building && this.ctx.state === 'running') { const w = player.wireless(this.ctx); if (w !== this.air) { this.air = w; this.routed = this.routeKey(); if (player.want(this.ctx) > player.level && !this.asio && !this.recording) this.stale = true; this.emit('route'); } }
     if (!this.playing || this.asio || this.building) { player.mark = null; return; } if (!player.watch(this.ctx)) return;
     if (this.recording) this.short = true; else if (player.raise()) { this.emit('steady'); this.rebuild().catch(() => { }); }
   }
-  async wake() { if (this.building) await this.building; if ((this.stale || this.ctx.state === 'closed') && !this.playing && !this.recording) await this.rebuild(); if (this.ctx.state !== 'running') await Promise.race([this.ctx.resume(), new Promise(r => setTimeout(r, 1500))]); }
+  async wake() { this.weigh(); if (!this.playing && !this.recording && !this.asio && player.want(this.ctx) > player.level) this.stale = true; if (this.building) await this.building; if ((this.stale || this.ctx.state === 'closed') && !this.playing && !this.recording) await this.rebuild(); if (this.ctx.state !== 'running') await Promise.race([this.ctx.resume(), new Promise(r => setTimeout(r, 1500))]); }
   session(type) { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch { } } // iPhone: play even when the ring switch is on silent
   // ---- recorded instruments ----
   // Fetches what the song needs. Waits a little before playing, so the first notes are already the real thing.
   async sounds(wait) { if (ready(this.p)) return; let bad = false; const all = loadAll(this.p).catch(() => { bad = true; }); if (wait) { this.emit('loading', true); await Promise.race([all, new Promise(r => setTimeout(r, wait))]); if (!bad) return this.emit('loading', false); } await all; if (bad && (wait || Date.now() - (this.warned || 0) > 60000)) { this.warned = Date.now(); this.emit('nosound'); } }
-  arrived(file) { if (this.playing && !this.recording && this.p.tracks.some(t => t.regions.length && fileOf(t) === file)) this.reseek(); }
+  arrived(file) { if (this.playing && !this.recording) { const ids = this.p.tracks.filter(t => t.regions.length && fileOf(t) === file).map(t => t.id); if (ids.length) this.renew(ids); } }
   // ---- editing ----
   // Live sessions: rem lists what other people changed, and at says how much of it each undo step already includes.
   snap() { const s = JSON.stringify(this.p); if (this.shared || this.rem.length) { this.at.set(s, this.rem.length); if (this.at.size > 900) { const k = new Set([...this.undoS, ...this.redoS]); for (const q of this.at.keys()) if (q !== s && !k.has(q)) this.at.delete(q); } } return s; }
   checkpoint(s = this.snap()) { if (this.undoS[this.undoS.length - 1] !== s) { this.undoS.push(s); if (this.undoS.length > 150) this.undoS.shift(); } this.redoS = []; }
   edit(fn) { this.checkpoint(); const r = fn(this.p); this.changed(); return r; }
   soft() { this.g.sync(this.p); }
-  changed() { this.g.sync(this.p); this.sounds(); if (this.playing && !this.recording) this.reseek(); this.emit('change'); }
+  changed() { this.g.sync(this.p); this.sounds(); this.warm(); if (this.playing && !this.recording) this.renew(); this.emit('change'); }
+  // What playback depends on, track by track. Volume, mute, effects and names take effect by themselves.
+  parts() { const p = this.p, s = new Map(p.tracks.map(t => [t.id, JSON.stringify([t.type, t.inst, t.kit, t.pads, t.regions, t.auto.vol, t.auto.pan, t.fade, t.tune.on])])); s.all = JSON.stringify([p.bpm, p.sig, p.loop]); return s; }
+  // After an edit, only the tracks that changed start again. Everything else plays on without a gap.
+  renew(force) {
+    const was = this.drawn, is = this.drawn = this.parts(); if (!was || was.all !== is.all) return this.reseek(); const ids = new Set(force || []); for (const [id, s] of is) if (was.get(id) !== s) ids.add(id); if (!ids.size) return;
+    const t = this.ctx.currentTime + .03 + this.ahead, g = this.segs[this.segs.length - 1], b = g.b + (t - g.t) * this.p.bpm / 60; if (t < g.t || b < 0) return this.reseek(); // just around a loop point or the first beat
+    if (b >= this.sb) { this.pump(); return; } const L = this.p.loop, end = L.on && !this.recording && L.b - L.a > .2 && b < L.b ? L.b : 1e9; this.g.silence(ids); this.g.schedule({ ...this.p, tracks: this.p.tracks.filter(t => ids.has(t.id)) }, b, this.sb, t, end, true);
+  }
+  // How much work the song is, in rough percent of one processor core (measured). A big song gets a bigger buffer before it can crackle.
+  weigh() { const big = { shimmer: 24, cathedral: 20, cave: 13, reverb: 12, stadium: 10, place3d: 9, hall: 8, spring: 6, orbit: 6, plate: 6, ears: 5, graincloud: 4, haze: 4, faraway: 4, choir: 3, oldradio: 3 }; let s = 2; for (const t of this.p.tracks) { if (t.mute) continue; s += t.type === 'audio' ? .5 : 1.3; if (t.tune.on && t.type === 'audio') s += 2.5; for (const f of t.fx) if (f.on) s += big[f.type] || 1.2; } if (PHONE) s *= 2; player.heavy = this.monitor || s < 18 ? 0 : s < 45 ? 1 : 2; }
+  // Makes the song's synth notes and the right buffer ready before they are needed.
+  warm() { clearTimeout(this.warmT); this.warmT = setTimeout(() => { this.weigh(); if (this.ctx && !this.playing && !this.recording && !this.opening && !this.asio && !this.held.size && !this.building && this.ctx.state === 'running' && player.want(this.ctx) !== player.level) this.rebuild().catch(() => { this.stale = true; }); const spb = 60 / this.p.bpm, sr = this.ctx?.sampleRate; if (!sr || this.recording) return; for (const t of this.p.tracks) if (t.type === 'inst') for (const r of t.regions) if (r.notes && !r.mute) for (const q of r.notes) prepare(sr, Math.min(q.d, (r.clip || r.len) - q.b, r.len) * spb, q.p, q.v, t.inst); }, 250); }
   history(from, to) { if (!from.length || this.recording) return; to.push(this.snap()); const s = from.pop(); this.p = JSON.parse(s); for (const o of this.rem.slice(this.at.get(s) ?? 0)) apply(this.p, o); if (!this.track()) this.sel = this.p.tracks[0]?.id || null; this.changed(); } // undoes your own changes and keeps theirs
   // Changes from other people in a live session.
-  remote(ops) { apply(this.p, ops); this.rem.push(ops); if (!this.track()) this.sel = this.p.tracks[0]?.id || null; this.g.sync(this.p); this.sounds(); const quiet = q => ['vol', 'pan', 'mute', 'solo', 'name', 'color', 'lyrics', 'gain'].includes(q.p[q.p.length - 1]) || ['fx', 'tune', 'master'].some(k => q.p.includes(k)); if (this.playing && !ops.every(quiet)) this.reseek(); this.emit('change'); }
+  remote(ops) { apply(this.p, ops); this.rem.push(ops); if (!this.track()) this.sel = this.p.tracks[0]?.id || null; this.g.sync(this.p); this.sounds(); const quiet = q => ['vol', 'pan', 'mute', 'solo', 'name', 'color', 'lyrics', 'gain'].includes(q.p[q.p.length - 1]) || ['fx', 'tune', 'master'].some(k => q.p.includes(k)); this.warm(); if (this.playing && !this.recording && !ops.every(quiet)) this.renew(); this.emit('change'); }
   undo() { this.history(this.undoS, this.redoS); } redo() { this.history(this.redoS, this.undoS); }
   load(p) { this.emit('load'); this.stop(); this.rem = []; this.at.clear(); p.punch ??= newProject().punch; p.tracks.forEach(t => t.fade ??= { i: 0, o: 0 }); this.p = p; this.undoS = []; this.redoS = []; this.pos = this.base = 0; this.sel = p.tracks[0]?.id || null; this.changed(); }
   track(id = this.sel) { return this.p.tracks.find(t => t.id === id); }
@@ -155,12 +170,12 @@ class Engine {
   outLat() { return this.asio && this.asio.out != null ? this.asio.out : (this.ctx.outputLatency || 0) + player.radio(this.ctx); }
   recLat() { return this.loopLat() + this.chain; }
   get chain() { return this.g.fast ? 0 : CHAIN; }
-  setFast(v) { this.g.setFast(v); this.clickOut.delayTime.value = this.chain; } // skips mastering while you listen to yourself
+  setFast(v) { this.warm(); this.g.setFast(v); this.clickOut.delayTime.value = this.chain; } // skips mastering while you listen to yourself
   loopLat() { const a = this.asio, base = this.ctx.baseLatency || 0; return a && this.asioIn ? a.in + (a.out != null ? a.out : base + this.outLat()) + a.latMs / 1000 : (a && a.out != null ? 0 : base) + this.outLat() + this.latMs / 1000; }
   position() { if (!this.playing) return this.pos; const now = player.now(this.ctx) - (this.asio && this.asio.out != null ? 0 : this.ctx.baseLatency || 0) - this.outLat() - this.chain; let s = this.segs[0]; for (const x of this.segs) if (x.t <= now) s = x; return Math.max(s.b, s.b + (now - s.t) * this.p.bpm / 60); }
   async play(lead = .06) {
-    if (this.playing || this.opening) return; await this.wake(); if (!ready(this.p)) { this.opening = true; try { await this.sounds(8000); } finally { this.opening = false; } } if (this.playing) return; player.reset(); this.playing = true; const spb = 60 / this.p.bpm; let t0 = this.ctx.currentTime + lead + this.ahead;
-    if (this.recording && this.countIn) { for (let i = 0; i < this.p.sig; i++) this.tickSound(t0 + i * spb, i === 0); t0 += this.p.sig * spb; }
+    if (this.playing || this.opening) return; await this.wake(); if (!ready(this.p)) { this.opening = true; try { await this.sounds(8000); } finally { this.opening = false; } } if (this.playing) return; player.reset(); this.playing = true; this.drawn = this.parts(); const spb = 60 / this.p.bpm; let t0 = this.ctx.currentTime + lead + this.ahead;
+    this.clicking = false; if (this.recording && this.countIn) { for (let i = 0; i < this.p.sig; i++) this.tickSound(t0 + i * spb, i === 0); t0 += this.p.sig * spb; }
     if (this.p.loop.on && !this.recording && this.pos >= this.p.loop.b - 1e-6) this.pos = this.p.loop.a; this.base = this.pos;
     this.begin(t0); player.start(40); this.pump(); this.emit('transport');
   }
@@ -168,12 +183,13 @@ class Engine {
   seek(b) { this.base = Math.max(0, b); this.reseek(b); }
   get ahead() { const b = this.ctx.baseLatency || 0; return b > .03 ? b * 1.2 : 0; } // big buffers are filled in one go, so sounds have to be ready earlier
   begin(t0) { this.segs = [{ t: t0, b: this.pos }]; this.sb = this.pos; this.st = t0; this.fresh = true; }
-  reseek(b = this.position()) { if (!this.playing) { this.pos = Math.max(0, b); return; } this.g.silence(); this.click.disconnect(); this.click = this.ctx.createGain(); this.click.connect(this.clickOut); this.pos = Math.max(0, b); this.begin(this.ctx.currentTime + .03 + this.ahead); this.pump(); }
+  reseek(b = this.position()) { if (this.playing) this.drawn = this.parts(); if (!this.playing) { this.pos = Math.max(0, b); return; } this.g.silence(); this.click.disconnect(); this.click = this.ctx.createGain(); this.click.connect(this.clickOut); this.pos = Math.max(0, b); this.begin(this.ctx.currentTime + .03 + this.ahead); this.pump(); }
   pump() {
+    if (this.clicking && !this.metro) { const o = this.click; o.disconnect(); this.click = this.ctx.createGain(); this.click.connect(this.clickOut); } this.clicking = this.metro; // off means off now
     const P = this.recording && this.recPunch; // stop once the last wanted sound has come back in
     if (P && this.ctx.currentTime > this.segs[0].t + (P.b - this.recStart) * 60 / this.p.bpm + (this.recNotes ? this.outLat() + this.chain : this.recLat()) + .08) { this.stopRec(); return; }
     const p = this.recording ? { ...this.p, tracks: this.p.tracks.map(t => t.id === this.recTrack ? { ...t, fade: null, regions: P ? carve(t.regions, P.a, P.b, this.p.bpm) : t.regions } : t) } : this.p, /* you always hear yourself in full */ spb = 60 / p.bpm, L = p.loop, looping = L.on && !this.recording && L.b - L.a > .2; let guard = 0;
-    while (this.st < this.ctx.currentTime + .45 + (this.ctx.baseLatency || 0) * 2.5 && guard++ < 50) {
+    while (this.st < this.ctx.currentTime + .8 + (this.ctx.baseLatency || 0) * 2.5 && guard++ < 50) {
       const end = looping && this.sb < L.b ? L.b : 1e9, to = Math.min(end, this.sb + .15 / spb);
       this.g.schedule(p, this.sb, to, this.st, end, this.fresh, null);
       if (this.metro) for (let b = Math.ceil(this.sb - 1e-6); b < to - 1e-6; b++) this.tickSound(this.st + (b - this.sb) * spb, b % p.sig === 0);
@@ -198,14 +214,15 @@ class Engine {
       await player.look(); if (!named) { c = player.chooseMic(this.device); if (c.swapped) try { const q = await get(c.id); s.getTracks().forEach(t => t.stop()); s = q; } catch { c = { ...c, swapped: false, wireless: true }; } } // names are only shown after you allow the microphone
       this.micInfo = c; this.emit('mic', c);
       // A Bluetooth headset changes how it plays when a microphone opens. Give it a moment, then open playback again to match.
-      if (!this.asio && (c.wireless || player.wireless(this.ctx))) { await new Promise(r => setTimeout(r, c.wireless ? 900 : 350)); await player.look(); this.routed = this.routeKey(); if (this.building) await this.building; await this.rebuild(s); return; }
+      const wl = !this.asio && player.wireless(this.ctx), moved = c.wireless || PHONE || this.routeKey() !== this.routed; this.moved = wl && moved;
+      if (!this.asio && moved && (c.wireless || wl)) { await new Promise(r => setTimeout(r, c.wireless ? 900 : 350)); await player.look(); this.routed = this.routeKey(); if (this.building) await this.building; await this.rebuild(s); return; }
       stream = s;
     }
     this.stream = direct ? null : stream; if (stream) stream.getAudioTracks()[0].onended = () => { if (this.stream !== stream) return; if (this.recording) this.stopRec(); this.closeMic(); this.emit('miclost'); };
     this.mic = direct || this.ctx.createMediaStreamSource(this.stream); this.rec = new AudioWorkletNode(this.ctx, 'rec', { outputChannelCount: [1] }); this.rec.port.postMessage({ ch: direct ? 'Both' : this.inCh }); this.recAn = this.ctx.createAnalyser(); this.recAn.fftSize = 2048;
     const z = this.ctx.createGain(); z.gain.value = 0; this.monG = this.ctx.createGain(); this.monG.gain.value = 0; this.mic.connect(this.rec); this.rec.connect(this.recAn).connect(z).connect(this.ctx.destination); this.rec.connect(this.monG); this.routeMon(); this.emit('transport');
   }
-  closeMic(keep) { if (!this.mic) return; this.mic.disconnect(); this.rec.disconnect(); this.monG.disconnect(); if (!keep && this.stream) this.stream.getTracks().forEach(t => t.stop()); this.mic = null; if (keep) return; this.stream = null; this.session('playback'); if (player.wireless(this.ctx)) this.stale = true; }
+  closeMic(keep) { if (!this.mic) return; this.mic.disconnect(); this.rec.disconnect(); this.monG.disconnect(); if (!keep && this.stream) this.stream.getTracks().forEach(t => t.stop()); this.mic = null; if (keep) return; this.stream = null; this.session('playback'); if (this.moved && player.wireless(this.ctx)) this.stale = true; this.moved = false; }
   routeMon() { if (!this.mic) return; this.monG.disconnect(); const t = this.track(); if (t && t.type === 'audio' && this.monitor) { this.monG.connect(this.g.t.get(t.id).inp); this.monG.gain.value = 1; } }
   async record() {
     if (this.recording) return this.stopRec(); const t = this.track(); if (!t) return; await this.wake(); await this.sounds(8000); if (this.playing) this.stop(true);

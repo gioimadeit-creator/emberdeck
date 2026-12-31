@@ -1,10 +1,11 @@
 import { AutoTuner, Ring } from './dsp.js';
 
 class Tune extends AudioWorkletProcessor {
-  constructor(o) { super(); this.t = new AutoTuner(sampleRate, o.processorOptions); this.port.onmessage = e => this.t.set(e.data); this.n = 0; this.m = new Float32Array(128); }
+  constructor(o) { super(); this.t = new AutoTuner(sampleRate, o.processorOptions); this.port.onmessage = e => this.t.set(e.data); this.n = 0; this.m = new Float32Array(128); this.idle = 0; }
   process(i, o) {
     const a = i[0], out = o[0]; let x = null;
     if (a.length) { x = this.m; const k = a.length; for (let s = 0; s < x.length; s++) { let v = 0; for (let c = 0; c < k; c++) v += a[c][s]; x[s] = v / k; } }
+    let on = false; if (x) for (let s = 0; s < x.length; s++) if (x[s] !== 0) { on = true; break; } this.idle = on ? 0 : this.idle + 128; if (this.idle > sampleRate) { for (const c of out) c.fill(0); return true; } // one second of silence empties it completely
     this.t.process(x, out[0]); for (let c = 1; c < out.length; c++) out[c].set(out[0]);
     if (++this.n % 12 === 0) this.port.postMessage({ midi: this.t.midi, target: this.t.heard });
     return true;
@@ -51,13 +52,14 @@ class Limit extends AudioWorkletProcessor {
   }
 }
 class Rec extends AudioWorkletProcessor {
-  constructor() { super(); this.on = false; this.ch = 'Both'; this.port.onmessage = e => { if ('on' in e.data) this.on = e.data.on; if (e.data.ch) this.ch = e.data.ch; if (e.data.flush) this.port.postMessage({ done: true }); }; }
+  constructor() { super(); this.on = false; this.ch = 'Both'; this.b = new Float32Array(512); this.n = 0; this.port.onmessage = e => { if ('on' in e.data) { this.on = e.data.on; if (this.on) this.n = 0; } if (e.data.ch) this.ch = e.data.ch; if (e.data.flush) { this.send(); this.port.postMessage({ done: true }); } }; }
+  send() { if (!this.n) return; const x = this.b.slice(0, this.n); this.n = 0; this.port.postMessage({ t: this.t, x }, [x.buffer]); } // a few blocks at a time, so the page has less to do
   process(i, o) {
     const a = i[0]; if (!a.length) return true;
     const x = new Float32Array(a[0].length), L = a[0], R = a[1] || a[0];
     for (let s = 0; s < x.length; s++) x[s] = this.ch === 'Left' ? L[s] : this.ch === 'Right' ? R[s] : (L[s] + R[s]) / 2;
     for (const c of o[0]) c.set(x);
-    if (this.on) this.port.postMessage({ t: currentTime, x }, [x.buffer]);
+    if (this.on) { if (!this.n) this.t = currentTime; this.b.set(x, this.n); this.n += x.length; if (this.n >= 512) this.send(); }
     return true;
   }
 }

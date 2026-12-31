@@ -26,6 +26,22 @@ export function scaleStep(note, steps, key, scale) {
   return n;
 }
 
+// How alike x is to itself moved by 0..maxLag samples, all at once. Same answer as adding everything up, several times faster.
+const plans = new Map(); let like = new Float64Array(0);
+function planOf(N) {
+  let p = plans.get(N); if (p) return p; const c = new Float64Array(N / 2), s = new Float64Array(N / 2), rev = new Uint32Array(N), bits = Math.log2(N); for (let i = 0; i < N / 2; i++) { c[i] = Math.cos(2 * Math.PI * i / N); s[i] = -Math.sin(2 * Math.PI * i / N); } for (let i = 1; i < N; i++) rev[i] = (rev[i >> 1] >> 1) | ((i & 1) << (bits - 1));
+  plans.set(N, p = { N, c, s, rev, a: new Float64Array(N), b: new Float64Array(N), u: new Float64Array(N), v: new Float64Array(N) }); return p;
+}
+function turn(p, re, im) { // the input is already in shuffled order
+  const N = p.N, c = p.c, s = p.s; for (let i = 0; i < N; i += 2) { const a = re[i], b = im[i], x = re[i + 1], y = im[i + 1]; re[i] = a + x; im[i] = b + y; re[i + 1] = a - x; im[i + 1] = b - y; }
+  for (let L = 4; L <= N; L <<= 1) { const h = L >> 1, st = N / L; for (let j = 0, k = 0; j < h; j++, k += st) { const wr = c[k], wi = s[k]; for (let i = j; i < N; i += L) { const m = i + h, x = re[m] * wr - im[m] * wi, y = re[m] * wi + im[m] * wr; re[m] = re[i] - x; im[m] = im[i] - y; re[i] += x; im[i] += y; } } }
+}
+function alike(x, n, maxLag) {
+  let N = 256; while (N < n + maxLag) N <<= 1; const p = planOf(N), { a, b, u, v, rev } = p; if (like.length < maxLag + 1) like = new Float64Array(maxLag + 1);
+  for (let i = 0; i < N; i++) { const j = rev[i]; a[i] = j < n ? x[j] : 0; b[i] = j < n + maxLag ? x[j] : 0; } turn(p, a, b); // two real signals in one go
+  for (let k = 0; k < N; k++) { const m = (N - k) & (N - 1), ar = (a[k] + a[m]) / 2, ai = (b[k] - b[m]) / 2, br = (b[k] + b[m]) / 2, bi = (a[m] - a[k]) / 2, j = rev[k]; u[j] = ar * br + ai * bi; v[j] = -(ar * bi - ai * br); }
+  turn(p, u, v); for (let t = 0; t <= maxLag; t++) like[t] = u[t] / N; return like;
+}
 // Normalised square difference pitch detector. peaks() lists how well each possible cycle length fits, in lagP and valP.
 let nsdf = new Float32Array(0), pkN = 0; const lagP = new Float32Array(256), valP = new Float32Array(256);
 function peaks(x, sr, fmin, fmax, maxLag) {
@@ -34,11 +50,11 @@ function peaks(x, sr, fmin, fmax, maxLag) {
   let e0 = 0; for (let i = 0; i < n; i++) e0 += x[i] * x[i];
   const rms = Math.sqrt(e0 / n);
   if (rms < 0.002) return rms;
-  let e1 = e0;
+  let e1 = e0; const S = n * maxLag > 20000 ? alike(x, n, maxLag) : null;
   nsdf[0] = 1;
   for (let t = 1; t <= maxLag; t++) {
     e1 += x[t + n - 1] * x[t + n - 1] - x[t - 1] * x[t - 1];
-    let s = 0; for (let i = 0; i < n; i++) s += x[i] * x[i + t];
+    let s = 0, s1 = 0, s2 = 0, s3 = 0, i = 0; if (S) s = S[t]; else { for (; i < n - 3; i += 4) { const j = i + t; s += x[i] * x[j]; s1 += x[i + 1] * x[j + 1]; s2 += x[i + 2] * x[j + 2]; s3 += x[i + 3] * x[j + 3]; } for (; i < n; i++) s += x[i] * x[i + t]; s += s1 + s2 + s3; }
     nsdf[t] = 2 * s / (e0 + e1 + 1e-12);
   }
   const minLag = Math.max(2, Math.floor(sr / fmax));

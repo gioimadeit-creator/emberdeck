@@ -36,7 +36,30 @@ const MOVE = { Marimba: 'Mallets', 'Glass bells': 'Mallets', 'Nylon guitar': 'Gu
 for (const n in INSTRUMENTS) { const I = INSTRUMENTS[n]; I.cat = MOVE[n] || I.cat; I.pic = DRAW[n] || (I.cat === 'Keys' ? 'keys' : 'synth'); [I.play, I.home] = { 'Short strings': ['riff', 60], Harp: ['sweep', 60], 'Nylon guitar': ['strum', 52], Choir: ['hold', 60], Marimba: ['sweep', 60] }[n] || PLAY[I.cat] || ['tune', 65]; I.about = ABOUT[n]; }
 Object.assign(INSTRUMENTS, REAL);
 let nz; const noiseBuf = () => { if (!nz) { nz = new AudioBuffer({ length: 88200, sampleRate: 44100 }); const d = nz.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; } return nz; };
+// Working out a synth note live costs a lot. Each different note of a song is made once, in the background, then simply played back.
+const kept = new Map(), todo = new Map(), small = matchMedia('(pointer:coarse)').matches; let size = 0, making = false; const ROOM = (small ? 40 : 160) * 1e6;
+const synthOf = name => { const P = INSTRUMENTS[name] || INSTRUMENTS['Soft piano']; return P.real ? null : name in INSTRUMENTS ? name : 'Soft piano'; };
+export function prepare(sr, dur, midi, vel, name) {
+  name = synthOf(name); if (!name || dur > 8) return null; const v = Math.round(vel * 100) / 100, d = Math.max(.03, Math.round(dur * 1000) / 1000), id = [name, midi, v, d, sr].join('|'), k = kept.get(id);
+  if (k) { k.at = performance.now(); return k; } if (!todo.has(id) && todo.size < 3000) todo.set(id, { id, name, midi, v, d, sr, len: Math.ceil((d + INSTRUMENTS[name].r * 1.6 + .03) * sr) }); if (!making) { making = true; setTimeout(make, 60); } return null;
+}
+async function make() {
+  try {
+    while (todo.size) {
+      const list = []; let at = 0, sr = 0; for (const q of todo.values()) { if (list.length && (q.sr !== sr || at + q.len > sr * 12)) continue; sr = q.sr; q.o = at; at += Math.ceil(q.len / 128) * 128; list.push(q); if (at > sr * 12) break; }
+      if (size + at * 4 > ROOM) { const old = performance.now() - 60000; for (const [id, k] of kept) if (k.at < old) { kept.delete(id); size -= k.buf.length * 4; } if (size + at * 4 > ROOM) { todo.clear(); break; } } // full: the rest is played live, as before
+      const c = new OfflineAudioContext(1, at, sr); for (const q of list) { todo.delete(q.id); playNote(c, c.destination, q.o / sr, q.d, q.midi, q.v, q.name); }
+      const x = (await c.startRendering()).getChannelData(0); for (const q of list) { const b = new AudioBuffer({ length: q.len, sampleRate: sr }); b.copyToChannel(x.subarray(q.o, q.o + q.len), 0); kept.set(q.id, { buf: b, at: performance.now() }); size += q.len * 4; }
+      await new Promise(r => setTimeout(r, 30));
+    }
+  } catch (e) { console.warn(e); todo.clear(); } making = false;
+}
+function playKept(ctx, dest, t, k) {
+  const s = ctx.createBufferSource(), g = ctx.createGain(); t = Math.max(t, ctx.currentTime); s.buffer = k.buf; s.connect(g).connect(dest); s.start(t); s.onended = () => g.disconnect();
+  return { off(at, quick) { if (!quick) return; at = Math.max(at, ctx.currentTime); g.gain.setTargetAtTime(0, at, .005); try { s.stop(at + .05); } catch { } }, end: t + k.buf.duration };
+}
 export function playNote(ctx, dest, t, dur, midi, vel, name) {
+  if (dur != null && !(ctx instanceof OfflineAudioContext)) { const k = prepare(ctx.sampleRate, dur, midi, vel, name); if (k) return playKept(ctx, dest, t, k); }
   let P = INSTRUMENTS[name] || INSTRUMENTS['Soft piano']; if (P.real) { const v = playReal(ctx, dest, t, dur, midi, vel, P); if (v) return v; load(P.real).catch(() => { }); P = INSTRUMENTS[P.alt]; } // a stand-in until the recording is here
   const f0 = m2f(midi), amp = ctx.createGain(), src = [], total = P.o.reduce((s, o) => s + o[3], 0), pk = vel * .3 / Math.sqrt(total); let head = amp;
   t = Math.max(t, ctx.currentTime);

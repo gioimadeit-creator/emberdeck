@@ -6,7 +6,7 @@ const clean = l => (l || '').replace(/^(Default|Communications) - /, '').replace
 export const wirelessName = l => BT.test(l || '');
 
 export const player = {
-  mode: 'auto', bt: 'auto', out: '', level: 0, raised: {}, mics: [], outs: [], drops: 0, onstep: () => { }, ontick: () => { }, onroute: () => { },
+  mode: 'auto', bt: 'auto', out: '', level: 0, raised: {}, air: {}, heavy: 0, mics: [], outs: [], drops: 0, onstep: () => { }, ontick: () => { }, onroute: () => { },
   // ---- devices ----
   async look() {
     let ds = []; try { ds = await navigator.mediaDevices.enumerateDevices(); } catch { }
@@ -28,10 +28,11 @@ export const player = {
   },
   // ---- buffer ----
   key() { return this.outLabel() || 'any'; },
-  want(ctx) { if (this.mode !== 'auto') return +this.mode; return Math.min(3, Math.max(this.wireless(ctx) ? 2 : 0, this.raised[this.key()] || 0)); },
+  // A browser may hide what you listen with. Then it could be Bluetooth, so the buffer is never the smallest one.
+  want(ctx) { if (this.mode !== 'auto') return +this.mode; return Math.min(3, Math.max(this.wireless(ctx) || !this.outs.some(o => o.label) ? 1 : 0, this.heavy, this.raised[this.key()] || 0)); },
   open() { this.level = this.want(); const c = new AudioContext({ latencyHint: LEVELS[this.level][1], sampleRate: 48000 }); if (this.out && c.setSinkId) c.setSinkId(this.out).catch(() => { this.out = ''; }); this.reset(); return c; },
   // Windows often leaves out the time the radio link itself takes. This is a usual value; Measure replaces it.
-  radio(ctx) { return this.wireless(ctx) && (ctx.outputLatency || 0) < .1 && !/iPhone|iPad|Mac/.test(navigator.userAgent) ? .15 : 0; },
+  radio(ctx) { const a = this.air[this.key()]; if (a != null && this.wireless(ctx)) return a; return this.wireless(ctx) && (ctx.outputLatency || 0) < .1 && !/iPhone|iPad|Mac/.test(navigator.userAgent) ? .15 : 0; },
   // ---- steady clock ----
   // The browser's clock moves in jumps as big as the buffer. The highest recent offset gives a smooth one.
   reset() { this.offs = []; this.mark = null; this.slow = 0; },
@@ -43,8 +44,8 @@ export const player = {
   // While playing: has the sound clock fallen behind real time, or did the browser count gaps?
   watch(ctx) {
     const p = performance.now() / 1000, c = ctx.currentTime, st = ctx.playbackStats || ctx.playoutStats, gaps = st ? (st.underrunEvents ?? st.fallbackFramesEvents ?? 0) : 0, m = this.mark;
-    if (!m || ctx.state !== 'running') { this.mark = { p, c, gaps }; return false; } if (p - m.p < 2) return false;
-    const lost = (p - m.p) - (c - m.c), bad = (p - m.p < 6 && lost > .06 + (ctx.baseLatency || 0) * 1.5) || gaps - m.gaps > 2; this.mark = { p, c, gaps }; if (bad) this.drops++; this.slow = bad ? this.slow + 1 : Math.max(0, this.slow - .25);
+    if (!m || ctx.state !== 'running') { this.mark = { p, c, gaps }; return false; } if (p - m.p < 1) return false;
+    const lost = (p - m.p) - (c - m.c), bad = (p - m.p < 6 && lost > .05 + (ctx.baseLatency || 0) * 1.5) || gaps - m.gaps > 1; this.mark = { p, c, gaps }; if (bad) this.drops++; this.slow = bad ? this.slow + 1 : Math.max(0, this.slow - .25);
     return this.slow >= 2;
   },
   raise() { if (this.mode !== 'auto' || this.level >= 3) return false; this.raised[this.key()] = this.level + 1; this.slow = 0; return true; },

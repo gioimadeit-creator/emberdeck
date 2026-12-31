@@ -3,6 +3,8 @@ const SR = sampleRate;
 class Fx extends AudioWorkletProcessor {
   constructor(o) { super(); this.p = { mix: 1, ...o.processorOptions }; this.seed = 9; this.quiet = SR; this.port.onmessage = e => { if (e.data.beat) this.next = e.data.beat; else { this.p = { ...this.p, ...e.data }; this.ready?.(); } }; }
   rnd() { return (this.seed = this.seed * 16807 % 2147483647) / 2147483647; }
+  // After twelve quiet seconds every echo inside is gone, so there is nothing left to work out.
+  rest(a, b) { let on = false; for (const c of a) { for (let s = 0; s < c.length; s++) if (c[s] > 1e-7 || c[s] < -1e-7) { on = true; break; } if (on) break; } this.still = on ? 0 : (this.still || 0) + 128; if (this.still < SR * 12) return false; for (const c of b) c.fill(0); return true; }
   heard(a) { if (a.length) { let m = 0; for (const v of a[0]) { const q = v < 0 ? -v : v; if (q > m) m = q; } if (m > 1e-4) this.quiet = 0; } this.quiet += 128; } // noise effects stay silent when nothing plays
 }
 const ring = s => [new Float32Array(s), new Float32Array(s)], read = (b, p) => { const n = b.length; p = (p % n + n) % n; const i = Math.floor(p), f = p - i; return b[i] * (1 - f) + b[i + 1 === n ? 0 : i + 1] * f; };
@@ -11,6 +13,7 @@ const ring = s => [new Float32Array(s), new Float32Array(s)], read = (b, p) => {
 class Rhythm extends Fx {
   constructor(o) { super(o); this.t0 = this.p.t0 || 0; this.b0 = this.p.b0 || 0; this.n = SR * 4; this.r = ring(this.n); this.w = 0; this.g = this.p.mode === 'pan' ? 0 : 1; this.lo = [0, 0]; this.bp = [0, 0]; this.h = [0, 0]; this.c = 0; this.f = 2000; }
   process(i, o) {
+    if (this.rest(i[0], o[0])) return true;
     const a = i[0], b = o[0], p = this.p, m = p.mix, S = p.s, per = p.rate || .25, len = per * 60 / p.bpm * SR, X = a[0], Y = a[1] || a[0], ease = 1 - Math.exp(-1 / (SR * .003)), W = p.w * SR || 0;
     for (let s = 0; s < b[0].length; s++) {
       const T = currentTime + s / SR; if (this.next && T >= this.next.t) { this.t0 = this.next.t; this.b0 = this.next.b; this.next = null; }
@@ -36,6 +39,7 @@ class Rhythm extends Fx {
 class Shift extends Fx {
   constructor(o) { super(o); this.n = SR * 2; this.r = ring(this.n); this.w = 0; this.ph = [0, .33, .66]; this.fb = [0, 0]; }
   process(i, o) {
+    if (this.rest(i[0], o[0])) return true;
     const a = i[0], b = o[0], p = this.p, V = p.v, X = a[0], Y = a[1] || a[0], G = SR * .07, B = (p.gap || 0) * SR, fb = p.fb || 0, m = p.mix, dry = Math.cos(m * Math.PI / 2), wet = Math.sin(m * Math.PI / 2) / Math.pow(V.length, .4), st = V.map(v => (1 - Math.pow(2, v / 12)) / G), pan = V.length === 1 ? [.5] : V.length === 2 ? [.12, .88] : [.15, .5, .85];
     for (let s = 0; s < b[0].length; s++) {
       const x = X ? X[s] : 0, y = Y ? Y[s] : 0; this.r[0][this.w] = x + this.fb[0] * fb; this.r[1][this.w] = y + this.fb[1] * fb; let L = 0, R = 0;
@@ -52,6 +56,7 @@ class Shift extends Fx {
 class Strings extends Fx {
   constructor(o) { super(o); this.n = 4096; this.r = [0, 1, 2].map(() => new Float32Array(this.n)); this.w = 0; this.lp = [0, 0, 0]; this.d = [0, 0, 0]; }
   process(i, o) {
+    if (this.rest(i[0], o[0])) return true;
     const a = i[0], b = o[0], p = this.p, m = p.mix, D = p.v.map(v => SR / (440 * Math.pow(2, (v + p.base - 69) / 12))), tone = p.tone ?? .5, fb = D.map(d => Math.pow(.001, d / SR / p.ring)), inG = D.map((d, k) => Math.sqrt(1 - fb[k] * fb[k]) * 1.1), dry = Math.cos(m * Math.PI / 2), wet = Math.sin(m * Math.PI / 2), X = a[0], Y = a[1] || a[0], gl = 1 - Math.exp(-1 / (SR * .02));
     for (let s = 0; s < b[0].length; s++) {
       const x = X ? X[s] : 0, y = Y ? Y[s] : 0, u = (x + y) / 2, v = [0, 0, 0];
@@ -65,6 +70,7 @@ class Strings extends Fx {
 class Grains extends Fx {
   constructor(o) { super(o); this.n = SR * 5; this.r = ring(this.n); this.w = 0; this.g = []; this.t = 0; }
   process(i, o) {
+    if (this.rest(i[0], o[0])) return true;
     const a = i[0], b = o[0], p = this.p, m = p.mix, X = a[0], Y = a[1] || a[0], L = Math.max(600, p.size * SR), gap = L / (2 + p.amt * 10), dry = Math.cos(m * Math.PI / 2), wet = Math.sin(m * Math.PI / 2) * 1.25 / Math.sqrt(2 + p.amt * 10); this.heard(a);
     for (let s = 0; s < b[0].length; s++) {
       const x = X ? X[s] : 0, y = Y ? Y[s] : 0; this.r[0][this.w] = x; this.r[1][this.w] = y;
@@ -80,6 +86,7 @@ class Grains extends Fx {
 class Speak extends Fx {
   constructor(o) { super(o); const N = this.N = 16; this.k = Array.from({ length: N }, (_, i) => { const f = 160 * Math.pow(7600 / 160, i / (N - 1)), w = 2 * Math.PI * f / SR, q = 5, al = Math.sin(w) / 2 / q, a0 = 1 + al; return [al / a0, -2 * Math.cos(w) / a0, (1 - al) / a0]; }); this.z = new Float32Array(N * 8); this.e = new Float32Array(N); this.ph = [0, 0, 0, 0]; }
   process(i, o) {
+    if (this.rest(i[0], o[0])) return true;
     const a = i[0], b = o[0], p = this.p, m = p.mix, X = a[0], Y = a[1] || a[0], z = this.z, up = 1 - Math.exp(-1 / (SR * .004)), dn = 1 - Math.exp(-1 / (SR * (.02 + p.size * .2))), dry = Math.cos(m * Math.PI / 2), wet = Math.sin(m * Math.PI / 2), F = p.notes?.map(n => 440 * Math.pow(2, (n - 69) / 12) / SR);
     for (let s = 0; s < b[0].length; s++) {
       const x = X ? X[s] : 0, y = Y ? Y[s] : 0, u = (x + y) / 2; let c = 0; if (F) { for (let k = 0; k < F.length; k++) { this.ph[k] = (this.ph[k] + F[k]) % 1; c += this.ph[k] * 2 - 1; } c = c * .4 + (this.rnd() - .5) * .25 * p.amt; } else c = (this.rnd() * 2 - 1) * (.6 + p.amt); let v = 0;
@@ -93,6 +100,7 @@ class Speak extends Fx {
 class Dust extends Fx {
   constructor(o) { super(o); this.v = 0; this.lp = 0; this.g = 0; }
   process(i, o) {
+    if (this.rest(i[0], o[0])) return true;
     const a = i[0], b = o[0], p = this.p; this.heard(a); const on = this.quiet < SR * .8 ? 1 : 0, dec = Math.exp(-1 / (SR * (.0004 + (p.size ?? .3) * .003)));
     for (let s = 0; s < b[0].length; s++) { this.g += (on - this.g) * .0004; if (this.rnd() < (p.amt * 34 + 1) / SR) this.v += (this.rnd() - .5) * (.12 + this.rnd() ** 6 * .7); this.v *= dec; this.lp += ((this.rnd() - .5) - this.lp) * .35; const n = (this.v * p.mix + this.lp * (p.hiss || 0) * .05) * this.g; for (let c = 0; c < b.length; c++) b[c][s] = (a.length ? (a[c] || a[0])[s] : 0) + n; }
     return true;
@@ -102,6 +110,7 @@ class Dust extends Fx {
 class Snap extends Fx {
   constructor(o) { super(o); this.f = this.s = this.l = 0; this.g = 1; }
   process(i, o) {
+    if (this.rest(i[0], o[0])) return true;
     const a = i[0], b = o[0], p = this.p; if (!a.length) return true; const up = 1 - Math.exp(-1 / (SR * .0006)), k = t => 1 - Math.exp(-1 / (SR * t)), fd = k(.03), sa = k(.025), ld = k(.45);
     for (let s = 0; s < b[0].length; s++) {
       let v = 0; for (const c of a) v = Math.max(v, Math.abs(c[s])); this.f += (v - this.f) * (v > this.f ? up : fd); this.s += (v - this.s) * (v > this.s ? sa : fd); this.l += (v - this.l) * (v > this.l ? up : ld);
