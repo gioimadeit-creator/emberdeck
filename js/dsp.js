@@ -26,14 +26,14 @@ export function scaleStep(note, steps, key, scale) {
   return n;
 }
 
-// Normalised square difference pitch detector
-let nsdf = new Float32Array(0);
-export function detectPitch(x, sr, fmin = 65, fmax = 1000) {
-  const W = x.length, maxLag = Math.min(Math.ceil(sr / fmin), W >> 1), n = W - maxLag;
+// Normalised square difference pitch detector. peaks() lists how well each possible cycle length fits, in lagP and valP.
+let nsdf = new Float32Array(0), pkN = 0; const lagP = new Float32Array(256), valP = new Float32Array(256);
+function peaks(x, sr, fmin, fmax, maxLag) {
+  const n = x.length - maxLag; pkN = 0;
   if (nsdf.length < maxLag + 2) nsdf = new Float32Array(maxLag + 2);
   let e0 = 0; for (let i = 0; i < n; i++) e0 += x[i] * x[i];
   const rms = Math.sqrt(e0 / n);
-  if (rms < 0.002) return { f: 0, c: 0, rms };
+  if (rms < 0.002) return rms;
   let e1 = e0;
   nsdf[0] = 1;
   for (let t = 1; t <= maxLag; t++) {
@@ -43,19 +43,26 @@ export function detectPitch(x, sr, fmin = 65, fmax = 1000) {
   }
   const minLag = Math.max(2, Math.floor(sr / fmax));
   let t = 1; while (t < maxLag && nsdf[t] > 0) t++;
-  const pk = []; let mx = 0;
   while (t < maxLag) {
     while (t < maxLag && nsdf[t] <= 0) t++;
     let bi = -1, bv = 0;
     while (t < maxLag && nsdf[t] > 0) { if (nsdf[t] > bv && t >= minLag) { bv = nsdf[t]; bi = t; } t++; }
-    if (bi > 0 && bi < maxLag - 1) { pk.push(bi); if (bv > mx) mx = bv; }
+    if (bi > 0 && bi < maxLag - 1 && pkN < 256) {
+      const a = nsdf[bi - 1], b = nsdf[bi], c = nsdf[bi + 1], den = a - 2 * b + c, sh = den ? Math.max(-1, Math.min(1, .5 * (a - c) / den)) : 0;
+      lagP[pkN] = bi + sh; valP[pkN++] = b - .25 * (a - c) * sh;
+    }
   }
-  for (const p of pk) if (nsdf[p] >= mx * 0.88) {
-    const a = nsdf[p - 1], b = nsdf[p], c = nsdf[p + 1], den = a - 2 * b + c;
-    const sh = den ? 0.5 * (a - c) / den : 0;
-    return { f: sr / (p + Math.max(-1, Math.min(1, sh))), c: b, rms };
-  }
-  return { f: 0, c: 0, rms };
+  return rms;
+}
+// near: the pitch heard a moment ago, in Hz. It settles which octave is meant when both fit.
+export function detectPitch(x, sr, fmin = 65, fmax = 1000, near = 0) {
+  const W = x.length, rms = peaks(x, sr, fmin, fmax, Math.min(Math.ceil(sr / fmin), W >> 1)); let mx = 0, old = -1;
+  for (let i = 0; i < pkN; i++) { if (valP[i] > mx) mx = valP[i]; if (near && Math.abs(Math.log2(sr / lagP[i] / near)) < .12 && (old < 0 || valP[i] > valP[old])) old = i; }
+  if (!pkN) return { f: 0, c: 0, rms };
+  let k = 0; while (valP[k] < mx * .88) k++;
+  if (old > k && valP[old] >= mx * .9 && valP[k] < valP[old] * .965) k = old; // a strong overtone, not a real jump up
+  else if (old >= 0 && old < k && valP[old] >= mx * .75) k = old; // a rough moment, not a real jump down
+  return { f: sr / lagP[k], c: Math.min(1, valP[k]), rms };
 }
 
 export class Ring {
@@ -96,7 +103,7 @@ export class AutoTuner {
   constructor(sr, p) {
     this.sr = sr; this.ring = new Ring(); this.main = new Shifter(); this.h = [new Shifter(), new Shifter(), new Shifter()];
     this.hr = [1, 1, 1]; this.hg = 0; this.d = new Float32Array(1024); this.dw = 0; this.acc = 0; this.half = 0; this.cnt = 0;
-    this.win = new Float32Array(1024); this.P = sr / 200; this.corr = 0; this.ratio = 1; this.target = null; this.midi = 0; this.heard = null; this.hold = 0; this.vp = 0; this.set(p || {});
+    this.win = new Float32Array(1024); this.P = sr / 200; this.corr = 0; this.ratio = 1; this.target = null; this.midi = 0; this.heard = null; this.hold = 0; this.vp = 0; this.hop = 256; this.last = this.gap = this.odd = this.lean = 0; this.set(p || {});
   }
   set(p) {
     this.key = p.key || 0; this.scale = p.scale && p.scale.length ? p.scale : SCALES.Chromatic;
@@ -107,24 +114,33 @@ export class AutoTuner {
     const soft = (1 - Math.max(0, Math.min(1, p.amt ?? 1))) ** 2; this.strength *= 1 - soft; this.ms += soft * 200;
     this.mix = p.mix ?? 1; this.harm = p.harm ?? .6; this.human = p.human || 0; this.vib = p.vib || 0; this.off = Math.round(p.shift || 0) + (p.fine || 0) / 100;
   }
+  // Looks at the last few cycles only, so what it hears is as fresh as possible, and at more when that is not clear enough.
+  listen() {
+    const w = this.win, d = this.d, sr = this.sr / 2; for (let i = 0; i < 1024; i++) w[i] = d[(this.dw + i) & 1023];
+    if (this.last) { const T = sr / this.last, lag = Math.min(370, Math.ceil(T * 2.3) + 4), n = Math.max(300, Math.ceil(T * 3)); if (n + lag < 960) { const r = detectPitch(w.subarray(1024 - n - lag), sr, sr / lag, 1100, this.last); if (r.c > .9 && r.rms > .004 && Math.abs(Math.log2(r.f / this.last)) < .45) return r; } }
+    return detectPitch(w, sr, 65, 1100, this.last);
+  }
   analyse() {
-    const w = this.win, d = this.d; for (let i = 0; i < 1024; i++) w[i] = d[(this.dw + i) & 1023];
-    const r = detectPitch(w, this.sr / 2), dt = 512 / this.sr * 1000;
-    const voiced = r.f > 0 && r.c > .8 && r.rms > .004;
+    const r = this.listen(), dt = this.hop / this.sr * 1000; let voiced = r.f > 0 && r.c > .8 && r.rms > .004;
+    // One odd reading in the middle of a note is a mistake, not a melody. A real jump is still there a moment later.
+    if (voiced && this.last && Math.abs(Math.log2(r.f / this.last)) > .3 && ++this.odd < 4 && this.gap < 30) voiced = null; else if (voiced) this.odd = 0;
     if (voiced) {
-      const m = f2m(r.f); this.midi = m; this.P = this.sr / r.f;
+      const m = f2m(r.f), fresh = this.target === null; this.last = r.f; this.gap = 0; this.midi = m; this.P = this.sr / r.f;
       let t = nearestNote(m, this.key, this.scale);
-      if (this.target !== null && t !== this.target && Math.abs(m - this.target) - Math.abs(m - t) < .2) t = this.target;
+      // Changes note once the voice has clearly left the old one: at once for a real step, never for a wobble near the edge.
+      if (!fresh && t !== this.target && !this.mode.flat) { this.lean += (Math.abs(m - this.target) - Math.abs(m - t)) / 2 * dt; if (this.lean < (this.hold < 90 ? 2.5 : 10)) t = this.target; } else this.lean = Math.max(0, this.lean - dt * .15);
       if (this.mode.flat) { t = 48 + this.key; while (t < m - 6) t += 12; while (t > m + 6) t -= 12; }
-      this.hold = t === this.target ? this.hold + dt : 0; this.target = t; const ms = this.ms + (this.hold > 100 ? this.human * 250 : 0); // held notes keep their own movement
-      const want = (t - m) * this.strength, a = ms <= 1 ? 1 : 1 - Math.exp(-dt / ms);
-      this.corr += (want - this.corr) * a;
+      if (t !== this.target) this.lean = 0;
+      this.hold = t === this.target ? this.hold + dt : 0; this.target = t; const held = this.hold > 100 ? this.human * 250 : 0, ms = this.ms + held; // held notes keep their own movement
+      const want = (t - m) * this.strength, far = held || this.ms > 60 ? 0 : Math.min(3, ((want - this.corr) / .22) ** 2); // small natural movement stays, clear misses are fixed quickly
+      if (fresh) this.corr = want; else this.corr += (want - this.corr) * (ms <= 1 ? 1 : 1 - Math.exp(-dt / ms * (1 + far)));
       this.mode.harm.forEach((s, i) => {
         const n = typeof s === 'string' ? t + +s : scaleStep(t, s, this.key, this.scale);
         this.hr[i] = Math.max(.4, Math.min(2.2, Math.pow(2, (n - m) / 12)));
       });
-      this.hg += ((this.mode.harm.length ? 1 : 0) - this.hg) * .5;
-    } else { this.corr *= .7; this.midi = 0; this.target = null; this.hold = 0; this.hg *= .6; }
+      this.hg += ((this.mode.harm.length ? 1 : 0) - this.hg) * (1 - Math.exp(-dt / 15));
+    } else if (voiced === null || (this.target !== null && (this.gap += dt) < 45)) { voiced = this.midi > 0; } // a consonant or a rough moment: carry on
+    else { this.corr *= Math.exp(-dt / 30); this.midi = 0; this.target = null; this.last = 0; this.hold = this.lean = this.odd = 0; this.hg *= Math.exp(-dt / 21); }
     this.vp += dt * .0055 * 2 * Math.PI; const sh = this.corr + this.off + Math.sin(this.vp) * this.vib * .5 * Math.max(0, Math.min(1, (this.hold - 120) / 250));
     this.heard = voiced ? this.midi + sh : null; this.ratioT = Math.max(.4, Math.min(2.2, Math.pow(2, sh / 12)));
   }
@@ -132,7 +148,7 @@ export class AutoTuner {
     for (let i = 0; i < out.length; i++) {
       const x = inp ? inp[i] : 0; this.ring.push(x);
       this.acc += x; if (this.half ^= 1) { /* wait for the pair */ } else { this.d[this.dw & 1023] = this.acc * .5; this.dw++; this.acc = 0; }
-      if (++this.cnt >= 512) { this.cnt = 0; this.analyse(); }
+      if (++this.cnt >= this.hop) { this.cnt = 0; this.analyse(); }
       this.ratio += ((this.ratioT || 1) - this.ratio) * .02;
       let y = this.main.next(this.ring, this.ratio, this.P);
       if (this.mix < 1) y = y * this.mix + this.ring.at(this.ring.w - SHIFT_MIN - this.P / 2) * (1 - this.mix);
@@ -177,29 +193,62 @@ export function pitchShift(chs, sr, semis) {
   const r = Math.pow(2, semis / 12), n = chs[0].length;
   return stretch(chs, sr, r).map(c => { const o = new Float32Array(n); o.set(resample(c, r).subarray(0, n)); return o; });
 }
+// Follows the voice through a whole clip. It weighs every possible pitch at every moment and keeps the line that makes most sense, so octave slips drop out.
 export function trackPitch(x, sr) {
-  const hop = Math.round(sr * .01), D = Math.max(1, Math.round(sr / 24000)), W = 1024, w = new Float32Array(W), fr = [];
-  for (let p = 0; p < x.length; p += hop) {
-    const s = p - (W * D >> 1);
-    for (let i = 0; i < W; i++) { let a = 0; for (let k = 0; k < D; k++) a += x[s + i * D + k] || 0; w[i] = a / D; }
-    const r = detectPitch(w, sr / D); fr.push(r.f > 0 && r.c > .8 && r.rms > .004 ? f2m(r.f) : 0);
+  const hop = Math.round(sr * .01), D = Math.max(1, Math.round(sr / 24000)), W = 1024, w = new Float32Array(W), N = Math.ceil(x.length / hop), cand = [], loud = new Float32Array(N), half = Math.round(sr * .01);
+  for (let k = 0; k < N; k++) {
+    const p = k * hop, s = p - (W * D >> 1); let e = 0; for (let i = p - half; i < p + half; i++) { const v = x[i] || 0; e += v * v; } loud[k] = Math.sqrt(e / half / 2);
+    for (let i = 0; i < W; i++) { let a = 0; for (let j = 0; j < D; j++) a += x[s + i * D + j] || 0; w[i] = a / D; }
+    const rms = peaks(w, sr / D, 65, 1100, Math.ceil(sr / D / 65)), c = []; let mx = 0; for (let i = 0; i < pkN; i++) mx = Math.max(mx, valP[i]);
+    for (let i = 0; i < pkN && c.length < 7; i++) if (valP[i] > Math.max(.6, mx * .7)) c.push({ m: f2m(sr / D / lagP[i]), q: 6 * (1 - Math.min(1, valP[i])) + .12 * Math.log2(lagP[i] / lagP[0]) });
+    cand.push({ c, rms });
   }
-  for (let i = 1; i < fr.length - 1; i++) if (fr[i] && fr[i - 1] && fr[i + 1]) fr[i] = [fr[i - 1], fr[i], fr[i + 1]].sort((a, b) => a - b)[1];
-  return { hop: hop / sr, frames: fr };
+  const top = cand.map(q => q.rms).sort((a, b) => a - b)[Math.floor(N * .95)] || 0, floor = Math.max(.003, top * .025);
+  // The last choice in each frame is "no pitch here".
+  let was = [{ m: 0, s: 0 }]; const back = [];
+  for (const { c, rms } of cand) {
+    const now = [], bk = []; for (const o of [...c, { m: 0, q: 1.15 - (rms < floor ? 1.15 : 0) }]) {
+      let best = 1e9, bi = 0; was.forEach((u, i) => { const j = u.s + (o.m && u.m ? Math.min(2.2, Math.abs(o.m - u.m) * .22) : o.m || u.m ? .7 : 0); if (j < best) { best = j; bi = i; } });
+      now.push({ m: o.m, s: best + o.q + (o.m && rms < floor ? 1.2 : 0) }); bk.push(bi);
+    }
+    const lo = Math.min(...now.map(q => q.s)); now.forEach(q => q.s -= lo); back.push(bk); was = now;
+  }
+  const frames = new Array(N).fill(0); let j = was.reduce((b, q, i) => q.s < was[b].s ? i : b, 0);
+  for (let k = N - 1; k >= 0; k--) { frames[k] = cand[k].c[j]?.m || 0; j = back[k][j]; }
+  const o = frames.slice(); for (let i = 1; i < N - 1; i++) if (o[i] && o[i - 1] && o[i + 1]) frames[i] = [o[i - 1], o[i], o[i + 1]].sort((a, b) => a - b)[1];
+  return { hop: hop / sr, frames, loud };
 }
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; };
-export function findNotes({ hop, frames }) {
-  const out = []; let cur = [], st = 0, off = 0, gap = 0;
-  const flush = e => { if (cur.length * hop >= .06) { const md = median(cur); out.push({ t0: st * hop, t1: e * hop, midi: md, target: md, flat: 0 }); } cur = []; off = 0; gap = 0; };
-  for (let i = 0; i < frames.length; i++) {
-    const f = frames[i];
-    if (!f) { if (cur.length && ++gap >= 3) flush(i - gap + 1); continue; }
-    gap = 0;
-    if (!cur.length) { st = i; cur = [f]; continue; }
-    if (Math.abs(f - median(cur.slice(-20))) > .7) { if (++off >= 4) { const e = i - off + 1; flush(e); st = e; cur = frames.slice(e, i + 1).filter(Boolean); } }
-    else { off = 0; cur.push(f); }
+// Turns the pitch line into notes. midi is what was sung, note is the key it belongs to, v is how hard.
+export function findNotes({ hop, frames, loud }) {
+  const N = frames.length, on = frames.filter(Boolean); if (!on.length) return [];
+  // Singers and recordings are often a little sharp or flat all the way through. Measure that first, on the steady parts.
+  let a = 0, b = 0, c = 0; for (let i = 2; i < N - 2; i++) if (frames[i] && frames[i - 2] && frames[i + 2] && Math.abs(frames[i + 2] - frames[i - 2]) < .3) { a += Math.cos(frames[i] * 2 * Math.PI); b += Math.sin(frames[i] * 2 * Math.PI); c++; }
+  const tune = c && Math.hypot(a, b) / c > .35 ? Math.atan2(b, a) / 2 / Math.PI : 0;
+  let lo = 200, hi = 0; for (const f of on) { lo = Math.min(lo, f); hi = Math.max(hi, f); } lo = Math.floor(lo) - 1; const S = Math.ceil(hi) + 1 - lo + 1; // state S is silence
+  let s = new Float64Array(S + 1).fill(4); s[S] = 0; const back = [];
+  for (let i = 0; i < N; i++) {
+    const n = new Float64Array(S + 1), bk = new Int16Array(S + 1); let m = 0; for (let k = 1; k < S; k++) if (s[k] < s[m]) m = k;
+    for (let k = 0; k < S; k++) { let v = s[k], f = k; if (s[m] + 6 < v) { v = s[m] + 6; f = m; } if (s[S] + 3 < v) { v = s[S] + 3; f = S; } n[k] = v + (frames[i] ? Math.min(5, ((frames[i] - tune - lo - k) / .45) ** 2 / 2) : .7); bk[k] = f; }
+    n[S] = s[S]; bk[S] = S; if (s[m] + 2 < n[S]) { n[S] = s[m] + 2; bk[S] = m; } if (frames[i]) n[S] += 1.6;
+    const z = Math.min(...n); for (let k = 0; k <= S; k++) n[k] -= z; s = n; back.push(bk);
   }
-  if (cur.length) flush(frames.length);
+  const path = new Int16Array(N); let k = s.indexOf(Math.min(...s)); for (let i = N - 1; i >= 0; i--) { path[i] = k; k = back[i][k]; }
+  // The same note sung or plucked again shows as a dip and a new push in loudness.
+  const out = [], lv = i => loud ? loud[i] : 1; let top = 0; if (loud) for (const v of loud) top = Math.max(top, v);
+  const add = (p, q) => {
+    while (p < q && !frames[p]) p++; while (q > p && !frames[q - 1]) q--; if ((q - p) * hop < .055) return; const f = []; for (let i = p; i < q; i++) if (frames[i]) f.push(frames[i]); if (f.length * hop < .05) return;
+    const e = f.length > 12 ? f.slice(f.length * .15 | 0, Math.ceil(f.length * .9)) : f, md = median(e); let pk = 0; for (let i = p; i < q; i++) pk = Math.max(pk, lv(i));
+    out.push({ t0: p * hop, t1: q * hop, midi: md, target: md, flat: 0, note: path[p] + lo, v: top && loud ? Math.max(.3, Math.min(1, 1 + 20 * Math.log10(pk / top + 1e-6) / 40)) : .8 });
+  };
+  for (let i = 0; i < N;) {
+    if (path[i] === S) { i++; continue; } let e = i; while (e < N && path[e] === path[i]) e++;
+    let st = i; for (let q = i + 6; loud && q < e - 5; q++) {
+      let bf = 0, af = 0; for (let z = Math.max(st, q - 14); z < q; z++) bf = Math.max(bf, lv(z)); for (let z = q + 1; z <= Math.min(e - 1, q + 6); z++) af = Math.max(af, lv(z));
+      if (q - st >= 6 && lv(q) <= lv(q - 1) && lv(q) <= lv(q + 1) && lv(q) < bf * .62 && af > lv(q) * 1.6 && af > top * .06) { add(st, q); st = q; q += 5; }
+    }
+    add(st, e); i = e;
+  }
   return out;
 }
 export function renderRetune(chs, sr, pitch, notes) {

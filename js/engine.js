@@ -5,7 +5,7 @@ import { apply } from './sync.js';
 import { player, Take, fit, resample } from './player.js';
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
-export const COLORS = ['#ff9b54', '#5cc8b8', '#c58bff', '#f26d85', '#8fce63', '#6aa9ff', '#ffd05c', '#e58bd0'];
+export const COLORS = ['#43c553', '#f4483c', '#9264f5', '#2c9df2', '#f2b01e', '#ec5fa8', '#24c4ae', '#ff8a3d'];
 export const buffers = new Map(); // id -> AudioBuffer
 export const newProject = () => ({ id: uid(), name: 'Untitled song', bpm: 100, sig: 4, key: 0, scale: 'Major', loop: { on: false, a: 0, b: 16 }, punch: { on: false, a: 4, b: 8 }, tracks: [], lyrics: '', master: { on: false, preset: 'Balanced', intensity: 5, input: 0, low: 0, mid: 0, high: 0, vol: .9 } });
 export const newTune = () => ({ on: false, mode: 'Classic', follow: true, key: 0, scale: 'Major', custom: [0, 2, 4, 5, 7, 9, 11], strength: 1, speed: 15, mix: 1, harm: .6, amt: .8, human: 0, vib: 0, shift: 0, fine: 0 });
@@ -103,7 +103,7 @@ export class Graph {
 // Look-ahead of the compressor and limiter in makeMaster (measured: 480 samples at 48 kHz, on or off).
 export const CHAIN = .01;
 class Engine {
-  constructor() { this.p = newProject(); this.undoS = []; this.redoS = []; this.playing = false; this.recording = false; this.pos = 0; this.segs = []; this.metro = false; this.countIn = true; this.latMs = 0; this.monitor = false; this.inCh = 'Both'; this.device = ''; this.on = {}; this.sel = null; this.held = new Map(); this.rem = []; this.at = new Map(); this.stale = false; }
+  constructor() { this.p = newProject(); this.undoS = []; this.redoS = []; this.playing = false; this.recording = false; this.pos = this.base = 0; this.segs = []; this.metro = false; this.countIn = true; this.latMs = 0; this.monitor = false; this.inCh = 'Both'; this.device = ''; this.on = {}; this.sel = null; this.held = new Map(); this.rem = []; this.at = new Map(); this.stale = false; }
   emit(k, v) { this.on[k] && this.on[k](v); }
   async init() {
     if (this.ctx) return; this.session('playback'); await player.look(); player.ontick = () => { if (this.playing) this.pump(); }; await this.build();
@@ -119,7 +119,7 @@ class Engine {
   // Starts playback over on the current device, and carries on from the same place.
   rebuild(stream = this.mic && this.stream) {
     if (this.recording || this.asio) return Promise.resolve(); if (this.building) return this.building;
-    return this.building = (async () => { const go = this.playing, fast = this.g.fast; if (go) this.stop(); this.stale = false; if (this.mic) this.closeMic(true); await this.build(); if (stream) await this.openMic(stream); this.setFast(fast); this.building = null; if (go) await this.play(); this.emit('transport'); })().catch(e => { this.building = null; throw e; });
+    return this.building = (async () => { const go = this.playing, fast = this.g.fast, base = this.base; if (go) { this.pos = this.position(); this.halt(); } this.stale = false; if (this.mic) this.closeMic(true); await this.build(); if (stream) await this.openMic(stream); this.setFast(fast); this.building = null; if (go) { await this.play(); this.base = base; } this.emit('transport'); })().catch(e => { this.building = null; throw e; });
   }
   async route() { await player.look(); const k = this.routeKey(); if (k === this.routed) return; this.routed = k; this.emit('route'); if (this.recording || !(this.playing || this.mic)) this.stale = true; else await this.rebuild().catch(() => { this.stale = true; }); }
   guard() {
@@ -139,7 +139,7 @@ class Engine {
   // Changes from other people in a live session.
   remote(ops) { apply(this.p, ops); this.rem.push(ops); if (!this.track()) this.sel = this.p.tracks[0]?.id || null; this.g.sync(this.p); const quiet = q => ['vol', 'pan', 'mute', 'solo', 'name', 'color', 'lyrics', 'gain'].includes(q.p[q.p.length - 1]) || ['fx', 'tune', 'master'].some(k => q.p.includes(k)); if (this.playing && !ops.every(quiet)) this.reseek(); this.emit('change'); }
   undo() { this.history(this.undoS, this.redoS); } redo() { this.history(this.redoS, this.undoS); }
-  load(p) { this.emit('load'); this.stop(); this.rem = []; this.at.clear(); p.punch ??= newProject().punch; p.tracks.forEach(t => t.fade ??= { i: 0, o: 0 }); this.p = p; this.undoS = []; this.redoS = []; this.pos = 0; this.sel = p.tracks[0]?.id || null; this.changed(); }
+  load(p) { this.emit('load'); this.stop(); this.rem = []; this.at.clear(); p.punch ??= newProject().punch; p.tracks.forEach(t => t.fade ??= { i: 0, o: 0 }); this.p = p; this.undoS = []; this.redoS = []; this.pos = this.base = 0; this.sel = p.tracks[0]?.id || null; this.changed(); }
   track(id = this.sel) { return this.p.tracks.find(t => t.id === id); }
   region(id) { for (const t of this.p.tracks) for (const r of t.regions) if (r.id === id) return { t, r }; return null; }
   length() { return Math.max(0, ...this.p.tracks.flatMap(t => t.regions.map(r => r.start + regionLen(r, this.p.bpm)))); }
@@ -156,9 +156,11 @@ class Engine {
   async play(lead = .06) {
     if (this.playing) return; await this.wake(); if (this.playing) return; player.reset(); this.playing = true; const spb = 60 / this.p.bpm; let t0 = this.ctx.currentTime + lead + this.ahead;
     if (this.recording && this.countIn) { for (let i = 0; i < this.p.sig; i++) this.tickSound(t0 + i * spb, i === 0); t0 += this.p.sig * spb; }
-    if (this.p.loop.on && !this.recording && this.pos >= this.p.loop.b - 1e-6) this.pos = this.p.loop.a;
+    if (this.p.loop.on && !this.recording && this.pos >= this.p.loop.b - 1e-6) this.pos = this.p.loop.a; this.base = this.pos;
     this.begin(t0); player.start(40); this.pump(); this.emit('transport');
   }
+  // base is the start point: play begins there and stop goes back to it. Clicking the timeline moves it.
+  seek(b) { this.base = Math.max(0, b); this.reseek(b); }
   get ahead() { const b = this.ctx.baseLatency || 0; return b > .03 ? b * 1.2 : 0; } // big buffers are filled in one go, so sounds have to be ready earlier
   begin(t0) { this.segs = [{ t: t0, b: this.pos }]; this.sb = this.pos; this.st = t0; this.fresh = true; }
   reseek(b = this.position()) { if (!this.playing) { this.pos = Math.max(0, b); return; } this.g.silence(); this.click.disconnect(); this.click = this.ctx.createGain(); this.click.connect(this.clickOut); this.pos = Math.max(0, b); this.begin(this.ctx.currentTime + .03 + this.ahead); this.pump(); }
@@ -173,10 +175,10 @@ class Engine {
       this.st += (to - this.sb) * spb; this.sb = to; this.fresh = false;
       if (to === end) { this.sb = L.a; this.fresh = true; this.segs.push({ t: this.st, b: L.a }); if (this.segs.length > 8) this.segs.shift(); }
     }
-    if (!this.recording && !looping && this.position() > this.length() + p.sig && this.length() > 0) { this.stop(); this.pos = 0; }
+    if (!this.recording && !looping && this.position() > this.length() + p.sig && this.length() > 0) { if (this.base >= this.length() - .01) this.base = 0; this.stop(); }
   }
   tickSound(t, hi) { const o = this.ctx.createOscillator(), g = this.ctx.createGain(); o.frequency.value = hi ? 1650 : 1100; g.gain.setValueAtTime(.25, t); g.gain.exponentialRampToValueAtTime(.001, t + .05); o.connect(g).connect(this.click); o.start(t); o.stop(t + .06); }
-  stop() { if (this.recording) { this.stopRec(); return; } if (!this.playing) return; this.pos = this.position(); this.halt(); }
+  stop(here) { if (this.recording) { this.stopRec(); return; } if (!this.playing) return; if (here) this.base = this.position(); this.pos = this.base; this.halt(); }
   halt() { this.playing = false; player.stop(); this.g.silence(); this.click.disconnect(); this.click = this.ctx.createGain(); this.click.connect(this.clickOut); this.emit('transport'); }
   // ---- live notes ----
   noteOn(midi, vel = .85) { const t = this.track(); if (!t || t.type === 'audio') return; this.wake(); if (!this.playing) this.g.unfade(t.id); const pit = t.type === 'drum' ? ((midi % 12) + 12) % 12 % 8 : midi; this.noteOff(midi); const h = this.g.hit(t, pit, vel, this.ctx.currentTime, null); this.held.set(midi, { h, b: this.position(), p: pit, v: vel }); }
@@ -201,7 +203,7 @@ class Engine {
   closeMic(keep) { if (!this.mic) return; this.mic.disconnect(); this.rec.disconnect(); this.monG.disconnect(); if (!keep && this.stream) this.stream.getTracks().forEach(t => t.stop()); this.mic = null; if (keep) return; this.stream = null; this.session('playback'); if (player.wireless(this.ctx)) this.stale = true; }
   routeMon() { if (!this.mic) return; this.monG.disconnect(); const t = this.track(); if (t && t.type === 'audio' && this.monitor) { this.monG.connect(this.g.t.get(t.id).inp); this.monG.gain.value = 1; } }
   async record() {
-    if (this.recording) return this.stopRec(); const t = this.track(); if (!t) return; await this.wake(); if (this.playing) this.stop();
+    if (this.recording) return this.stopRec(); const t = this.track(); if (!t) return; await this.wake(); if (this.playing) this.stop(true);
     if (t.type === 'audio') { await this.openMic(); this.routeMon(); this.chunks = []; this.peaks = []; this.rec.port.onmessage = e => { if (e.data.x) { this.chunks.push(e.data); let m = 0; for (const v of e.data.x) m = Math.max(m, Math.abs(v)); this.peaks.push({ t: e.data.t, m }); } }; this.take = this.stream && Take.can(this.stream) && (player.level > 0 || this.micInfo?.wireless || player.wireless(this.ctx)) ? new Take(this.stream, this.inCh) : null; this.take?.start(); this.rec.port.postMessage({ on: true }); this.recNotes = null; }
     else this.recNotes = [];
     const P = this.p.punch; this.recPunch = P.on ? { a: P.a, b: P.b } : null; if (P.on && this.pos >= P.a - 1e-6) this.pos = Math.max(0, P.a - this.p.sig); // lead in from one bar before
@@ -212,7 +214,7 @@ class Engine {
     for (const m of [...this.held.keys()]) this.noteOff(m);
     const endPos = this.position(), t0 = this.segs[0].t, t = this.track(this.recTrack), start = this.recStart, audio = !this.recNotes, P = this.recPunch, bpm = this.p.bpm; let made = null;
     const from = P ? P.a : start, early = P && endPos <= P.a + .05, place = len => { if (P) t.regions = carve(t.regions, made.start, Math.min(P.b, made.start + len), bpm); t.regions.push(made); };
-    this.recording = false; this.halt(); this.pos = start;
+    this.recording = false; this.pos = this.base = start; this.halt();
     if (audio) {
       const port = this.rec.port, prev = port.onmessage; await new Promise(res => { const to = setTimeout(res, 300); port.onmessage = e => { if (e.data.done) { clearTimeout(to); res(); } else prev(e); }; port.postMessage({ on: false, flush: true }); });
       const take = this.take, clean = take ? await take.stop() : null; take?.close(); this.take = null;
