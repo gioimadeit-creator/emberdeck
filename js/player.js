@@ -72,6 +72,17 @@ export class Take {
   }
   close() { player.w.postMessage({ end: true }); this.track.stop(); if (player.take === this) player.take = null; }
 }
+// Phone microphones are quiet when their call processing is off. This brings a voice up to a normal level, and holds back
+// the few loudest peaks so nothing distorts. It never turns a take down. force: use this much gain (as a factor).
+export function lift(x, sr, force) {
+  const B = Math.round(sr * .05), r = []; for (let i = 0; i + B <= x.length; i += B) { let s = 0; for (let j = i; j < i + B; j++) s += x[j] * x[j]; r.push(Math.sqrt(s / B)); } if (!r.length) return { x, g: 1 };
+  const q = [...r].sort((a, b) => a - b), loud = q[Math.floor(q.length * .95)], voice = q.filter(v => v > loud * .18), rms = Math.sqrt(voice.reduce((s, v) => s + v * v, 0) / (voice.length || 1));
+  let g = force || (loud < 4e-4 ? 1 : Math.min(32, Math.max(1, .126 / rms))); if (g < 1.05) return { x, g: 1 }; // only noise, or loud enough already
+  const top = .89, D = Math.max(1, Math.round(sr * .001)), n = Math.ceil(x.length / D), a = new Float32Array(n); let peak = 0; for (let k = 0; k < n; k++) { let m = 0; for (let i = k * D, e = Math.min(x.length, i + D); i < e; i++) { const v = Math.abs(x[i]); if (v > m) m = v; } a[k] = m * g; if (a[k] > peak) peak = a[k]; }
+  const down = force ? 1 : Math.min(g, Math.max(1, peak / (top * 2.5))); g /= down; const y = new Float32Array(x.length); // at most 8 dB of peak control
+  const c = new Float32Array(n); for (let k = 0; k < n; k++) c[k] = Math.min(1, top / (a[k] / down + 1e-9)); for (let k = n - 2; k >= 0; k--) c[k] = Math.min(c[k], c[k + 1] + .12); for (let k = 1; k < n; k++) c[k] = Math.min(c[k], c[k - 1] + .012);
+  for (let k = 0; k < n; k++) { const u = Math.min(c[k], c[k - 1] ?? 1), v = Math.min(c[k], c[k + 1] ?? 1); for (let i = 0, o = k * D; i < D && o < x.length; i++, o++) y[o] = Math.max(-.99, Math.min(.99, x[o] * g * (u + (v - u) * i / D))); } return { x: y, g };
+}
 export function resample(x, k) { // k = new samples per old sample
   if (Math.abs(k - 1) < 1e-7) return x; const n = Math.floor(x.length * k), o = new Float32Array(n);
   for (let i = 0; i < n; i++) { const p = i / k, j = Math.floor(p), f = p - j, a = x[j - 1] || 0, b = x[j] || 0, c = x[j + 1] || 0, d = x[j + 2] || 0; o[i] = b + .5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a))); }

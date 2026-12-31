@@ -3,11 +3,11 @@ import { FX, defaults, makeMaster } from './fx.js';
 import { playNote, drum, prepare } from './sounds.js';
 import { loader, loadAll, ready, filesOf, fileOf, load as loadSound } from './instruments.js';
 import { apply } from './sync.js';
-import { player, Take, fit, resample } from './player.js';
+import { player, Take, fit, resample, lift } from './player.js';
 
 const PHONE = /iPhone|iPad|Android/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 export const uid = () => Math.random().toString(36).slice(2, 10);
-export const COLORS = ['#43c553', '#f4483c', '#9264f5', '#2c9df2', '#f2b01e', '#ec5fa8', '#24c4ae', '#ff8a3d'];
+export const COLORS = ['#2c9df2', '#9264f5', '#ec5fa8', '#f4483c', '#ff8a3d', '#f2b01e', '#43c553', '#24c4ae'];
 export const buffers = new Map(); // id -> AudioBuffer
 export const newProject = () => ({ id: uid(), name: 'Untitled song', bpm: 100, sig: 4, key: 0, scale: 'Major', loop: { on: false, a: 0, b: 16 }, punch: { on: false, a: 4, b: 8 }, tracks: [], lyrics: '', master: { on: false, preset: 'Balanced', intensity: 5, input: 0, low: 0, mid: 0, high: 0, vol: .9 } });
 export const newTune = () => ({ on: false, mode: 'Classic', follow: true, key: 0, scale: 'Major', custom: [0, 2, 4, 5, 7, 9, 11], strength: 1, speed: 15, mix: 1, harm: .6, amt: .8, human: 0, vib: 0, shift: 0, fine: 0 });
@@ -52,6 +52,10 @@ export class Graph {
       } else { if (n.tune) n.tune.port.postMessage(tuneParams(t, p)); for (const x of n.fx) if (x.id) { const f = on.find(f => f.id === x.id); f && x.set({ ...defaults(f.type), ...f.p }); } }
       put(n.vol.gain, t.vol); put(n.pan.pan, t.pan); put(n.gate.gain, t.mute || (solo && !t.solo) ? 0 : 1);
     }
+    // One reverb for the whole song. Each track sends as much into it as it likes, which costs far less than a reverb each.
+    const S = p.space, wet = S && p.tracks.some(t => t.send > 0); if (wet && !this.room) { const f = FX.reverb.make(ctx, { ...defaults('reverb'), size: S.size, tone: S.tone, mix: 1 }, env), hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 180; hp.connect(f.in); f.out.connect(this.bus); this.room = { in: hp, f, k: S.size + '|' + S.tone }; }
+    if (this.room && S && this.room.k !== S.size + '|' + S.tone) { this.room.k = S.size + '|' + S.tone; this.room.f.set({ size: S.size, tone: S.tone, mix: 1 }); }
+    if (this.room) for (const t of p.tracks) { const n = this.t.get(t.id), v = S ? t.send || 0 : 0; if (!n.snd) { if (!v) continue; n.snd = ctx.createGain(); n.snd.gain.value = off ? v : 0; n.gate.connect(n.snd).connect(this.room.in); } put(n.snd.gain, v); }
     this.master.set(p.master); this.byp.gain.value = p.master.vol;
   }
   setFast(v) { if (v === this.fast) return; this.fast = v; this.bus.disconnect(); this.bus.connect(v ? this.byp : this.master.in); }
@@ -61,6 +65,8 @@ export class Graph {
     for (const s of this.live) if (!only || only.has(s.t)) { s.kill(); this.live.delete(s); } const now = this.ctx.currentTime;
     for (const [id, n] of this.t) { if (only && !only.has(id)) continue; const o = n.src; o.gain.setTargetAtTime(0, now, .004); setTimeout(() => o.disconnect(), 60); n.src = this.ctx.createGain(); n.src.connect(n.inp); for (const [g, v] of [[n.av.gain, 1], [n.ap.pan, 0]]) { g.cancelScheduledValues(now); g.setTargetAtTime(v, now, .01); } if (n.faded) { n.fd.gain.cancelScheduledValues(now); n.fd.gain.setTargetAtTime(1, now + 3, .3); } } // waits, so echoes left over from a fade-out stay quiet
   }
+  // Clips that are sounding now get a new place to stop, for when the loop changes.
+  until(end, spb) { const now = this.ctx.currentTime; for (const h of this.live) if (h.src && h.end > now) { const t = Math.max(now, h.z + Math.min(h.re, end) * spb); try { h.src.stop(t); h.end = t; } catch { } } }
   unfade(id) { const n = this.t.get(id), now = this.ctx.currentTime; if (n && n.faded) { n.fd.gain.cancelScheduledValues(now); n.fd.gain.setTargetAtTime(1, now, .005); n.faded = false; } }
   hit(t, midi, vel, when, dur) { // one note or pad
     const n = this.t.get(t.id); if (!n) return null;
@@ -89,7 +95,7 @@ export class Graph {
           const s = Math.max(rs, from), e = Math.min(re, end), T0 = Math.max(0, at(s) - lat), late = Math.max(0, now + .005 - T0), T = T0 + (late > .006 ? late : 0), src = this.ctx.createBufferSource(), g = this.ctx.createGain(), o = (s - rs) * spb + T - T0, D = r.dur, fi = Math.max(.003, r.fi || 0), fo = Math.max(.003, r.fo || 0);
           const env = x => (r.gain ?? 1) * Math.max(0, Math.min(1, x / fi, (D - x) / fo)); src.buffer = b; if (T - T0 >= (e - s) * spb) continue; g.gain.setValueAtTime(env(o), T); // a clip that starts late joins in at the right spot
           for (const x of [fi, D - fo, D].sort((a, b) => a - b)) if (x > o) g.gain.linearRampToValueAtTime(env(x), T + x - o);
-          src.connect(g).connect(n.src); src.start(T, r.off + o, Math.max(0, (e - s) * spb - T + T0)); this.live.add({ t: t.id, kill: () => { try { src.stop(); } catch { } }, end: T + (e - s) * spb });
+          src.connect(g).connect(n.src); const h = { t: t.id, src, re, z: t0 - from * spb, kill: () => { try { src.stop(); } catch { } }, end: T + (e - s) * spb }; src.start(T, r.off + o); src.stop(T0 + (e - s) * spb); this.live.add(h); // stop can be moved later, a fixed length cannot
         } else {
           const clip = r.clip || r.len, base = rs - (r.nOff || 0), k0 = Math.max(0, Math.floor((from - base) / clip) - 1), k1 = Math.ceil((Math.min(to, re) - base) / clip);
           for (let k = k0; k <= k1; k++) for (const q of r.notes) {
@@ -105,7 +111,7 @@ export class Graph {
 // Look-ahead of the compressor and limiter in makeMaster (measured: 480 samples at 48 kHz, on or off).
 export const CHAIN = .01;
 class Engine {
-  constructor() { this.p = newProject(); this.undoS = []; this.redoS = []; this.playing = false; this.recording = false; this.pos = this.base = 0; this.segs = []; this.metro = false; this.countIn = true; this.latMs = 0; this.monitor = false; this.inCh = 'Both'; this.device = ''; this.on = {}; this.sel = null; this.held = new Map(); this.rem = []; this.at = new Map(); this.stale = false; }
+  constructor() { this.p = newProject(); this.undoS = []; this.redoS = []; this.playing = false; this.recording = false; this.pos = this.base = 0; this.segs = []; this.metro = false; this.countIn = true; this.latMs = 0; this.monitor = false; this.inCh = 'Both'; this.device = ''; this.boost = 'auto'; this.lifted = 1; this.on = {}; this.sel = null; this.held = new Map(); this.rem = []; this.at = new Map(); this.stale = false; }
   emit(k, v) { this.on[k] && this.on[k](v); }
   async init() {
     if (this.ctx) return; this.session('playback'); await player.look(); player.ontick = () => { if (this.playing) this.pump(); }; await this.build();
@@ -116,7 +122,7 @@ class Engine {
   // Opens the sound device with the buffer it needs. The old one keeps going until the new one is ready.
   async build() {
     const ctx = player.open(), was = this.ctx; if (was) ctx.resume().catch(() => { }); await modules(ctx); this.ctx = ctx;
-    this.out = this.ctx.out = this.ctx.createGain(); this.out.connect(this.ctx.destination); this.clickOut = this.ctx.createDelay(.1); this.clickOut.delayTime.value = CHAIN; this.held.clear(); this.clickOut.connect(this.out); this.g = new Graph(this.ctx, this.p); this.g.onTune = (id, d) => this.emit('tune', { id, ...d }); this.click = this.ctx.createGain(); this.click.connect(this.clickOut); if (was) was.close().catch(() => { });
+    this.out = this.ctx.out = this.ctx.createGain(); this.out.connect(this.ctx.destination); this.clickOut = this.ctx.createDelay(.1); this.clickOut.delayTime.value = CHAIN; this.held.clear(); this.clickOut.connect(this.out); this.g = new Graph(this.ctx, this.heard); this.g.onTune = (id, d) => this.emit('tune', { id, ...d }); this.click = this.ctx.createGain(); this.click.connect(this.clickOut); if (was) was.close().catch(() => { });
   }
   // Starts playback over on the current device, and carries on from the same place.
   rebuild(stream = this.mic && this.stream) {
@@ -141,23 +147,26 @@ class Engine {
   snap() { const s = JSON.stringify(this.p); if (this.shared || this.rem.length) { this.at.set(s, this.rem.length); if (this.at.size > 900) { const k = new Set([...this.undoS, ...this.redoS]); for (const q of this.at.keys()) if (q !== s && !k.has(q)) this.at.delete(q); } } return s; }
   checkpoint(s = this.snap()) { if (this.undoS[this.undoS.length - 1] !== s) { this.undoS.push(s); if (this.undoS.length > 150) this.undoS.shift(); } this.redoS = []; }
   edit(fn) { this.checkpoint(); const r = fn(this.p); this.changed(); return r; }
-  soft() { this.g.sync(this.p); }
-  changed() { this.g.sync(this.p); this.sounds(); this.warm(); if (this.playing && !this.recording) this.renew(); this.emit('change'); }
+  get heard() { return this.view ? this.view(this.p) : this.p; }
+  soft() { this.g.sync(this.heard); }
+  changed() { this.g.sync(this.heard); this.sounds(); this.warm(); if (this.playing && !this.recording) this.renew(); this.emit('change'); }
   // What playback depends on, track by track. Volume, mute, effects and names take effect by themselves.
-  parts() { const p = this.p, s = new Map(p.tracks.map(t => [t.id, JSON.stringify([t.type, t.inst, t.kit, t.pads, t.regions, t.auto.vol, t.auto.pan, t.fade, t.tune.on])])); s.all = JSON.stringify([p.bpm, p.sig, p.loop]); return s; }
+  parts() { const p = this.p, s = new Map(p.tracks.map(t => [t.id, JSON.stringify([t.type, t.inst, t.kit, t.pads, t.regions, t.auto.vol, t.auto.pan, t.fade, t.tune.on])])); s.all = JSON.stringify([p.bpm, p.sig]); s.loop = JSON.stringify(p.loop); return s; }
   // After an edit, only the tracks that changed start again. Everything else plays on without a gap.
   renew(force) {
-    const was = this.drawn, is = this.drawn = this.parts(); if (!was || was.all !== is.all) return this.reseek(); const ids = new Set(force || []); for (const [id, s] of is) if (was.get(id) !== s) ids.add(id); if (!ids.size) return;
+    const was = this.drawn, is = this.drawn = this.parts(); if (!was || was.all !== is.all) return this.reseek();
+    if (was.loop !== is.loop) { const L = this.p.loop, a = JSON.parse(was.loop), last = this.segs[this.segs.length - 1], on = L.on && L.b - L.a > .2, spb = 60 / this.p.bpm; if (last.t > this.ctx.currentTime || this.position() < last.b - .001 || (on && this.sb >= L.b && this.position() < L.b)) return this.reseek(); if (on || a.on) this.g.until(on && this.sb < L.b ? L.b : 1e9, spb); }
+    const ids = new Set(force || []); for (const [id, s] of is) if (was.get(id) !== s) ids.add(id); if (!ids.size) return;
     const t = this.ctx.currentTime + .03 + this.ahead, g = this.segs[this.segs.length - 1], b = g.b + (t - g.t) * this.p.bpm / 60; if (t < g.t || b < 0) return this.reseek(); // just around a loop point or the first beat
     if (b >= this.sb) { this.pump(); return; } const L = this.p.loop, end = L.on && !this.recording && L.b - L.a > .2 && b < L.b ? L.b : 1e9; this.g.silence(ids); this.g.schedule({ ...this.p, tracks: this.p.tracks.filter(t => ids.has(t.id)) }, b, this.sb, t, end, true);
   }
   // How much work the song is, in rough percent of one processor core (measured). A big song gets a bigger buffer before it can crackle.
-  weigh() { const big = { shimmer: 24, cathedral: 20, cave: 13, reverb: 12, stadium: 10, place3d: 9, hall: 8, spring: 6, orbit: 6, plate: 6, ears: 5, graincloud: 4, haze: 4, faraway: 4, choir: 3, oldradio: 3 }; let s = 2; for (const t of this.p.tracks) { if (t.mute) continue; s += t.type === 'audio' ? .5 : 1.3; if (t.tune.on && t.type === 'audio') s += 2.5; for (const f of t.fx) if (f.on) s += big[f.type] || 1.2; } if (PHONE) s *= 2; player.heavy = this.monitor || s < 18 ? 0 : s < 45 ? 1 : 2; }
+  weigh() { const big = { shimmer: 24, cathedral: 20, cave: 13, reverb: 12, stadium: 10, place3d: 9, hall: 8, spring: 6, orbit: 6, plate: 6, ears: 5, graincloud: 4, haze: 4, faraway: 4, choir: 3, oldradio: 3, eq: .3, comp: .7, delay: .4, chorus: .8, width: .2 }; const H = this.heard; let s = H.space && H.tracks.some(t => t.send > 0) ? 7 : 2; for (const t of H.tracks) { if (t.mute) continue; s += t.type === 'audio' ? .5 : 1.3; if (t.tune.on && t.type === 'audio') s += 2.5; for (const f of t.fx) if (f.on) s += big[f.type] || 1.2; } if (PHONE) s *= 2; player.heavy = this.monitor || s < 18 ? 0 : s < 45 ? 1 : 2; }
   // Makes the song's synth notes and the right buffer ready before they are needed.
   warm() { clearTimeout(this.warmT); this.warmT = setTimeout(() => { this.weigh(); if (this.ctx && !this.playing && !this.recording && !this.opening && !this.asio && !this.held.size && !this.building && this.ctx.state === 'running' && player.want(this.ctx) !== player.level) this.rebuild().catch(() => { this.stale = true; }); const spb = 60 / this.p.bpm, sr = this.ctx?.sampleRate; if (!sr || this.recording) return; for (const t of this.p.tracks) if (t.type === 'inst') for (const r of t.regions) if (r.notes && !r.mute) for (const q of r.notes) prepare(sr, Math.min(q.d, (r.clip || r.len) - q.b, r.len) * spb, q.p, q.v, t.inst); }, 250); }
   history(from, to) { if (!from.length || this.recording) return; to.push(this.snap()); const s = from.pop(); this.p = JSON.parse(s); for (const o of this.rem.slice(this.at.get(s) ?? 0)) apply(this.p, o); if (!this.track()) this.sel = this.p.tracks[0]?.id || null; this.changed(); } // undoes your own changes and keeps theirs
   // Changes from other people in a live session.
-  remote(ops) { apply(this.p, ops); this.rem.push(ops); if (!this.track()) this.sel = this.p.tracks[0]?.id || null; this.g.sync(this.p); this.sounds(); const quiet = q => ['vol', 'pan', 'mute', 'solo', 'name', 'color', 'lyrics', 'gain'].includes(q.p[q.p.length - 1]) || ['fx', 'tune', 'master'].some(k => q.p.includes(k)); this.warm(); if (this.playing && !this.recording && !ops.every(quiet)) this.renew(); this.emit('change'); }
+  remote(ops) { apply(this.p, ops); this.rem.push(ops); if (!this.track()) this.sel = this.p.tracks[0]?.id || null; this.g.sync(this.heard); this.sounds(); const quiet = q => ['vol', 'pan', 'mute', 'solo', 'name', 'color', 'lyrics', 'gain'].includes(q.p[q.p.length - 1]) || ['fx', 'tune', 'master'].some(k => q.p.includes(k)); this.warm(); if (this.playing && !this.recording && !ops.every(quiet)) this.renew(); this.emit('change'); }
   undo() { this.history(this.undoS, this.redoS); } redo() { this.history(this.redoS, this.undoS); }
   load(p) { this.emit('load'); this.stop(); this.rem = []; this.at.clear(); p.punch ??= newProject().punch; p.tracks.forEach(t => t.fade ??= { i: 0, o: 0 }); this.p = p; this.undoS = []; this.redoS = []; this.pos = this.base = 0; this.sel = p.tracks[0]?.id || null; this.changed(); }
   track(id = this.sel) { return this.p.tracks.find(t => t.id === id); }
@@ -223,13 +232,15 @@ class Engine {
     const z = this.ctx.createGain(); z.gain.value = 0; this.monG = this.ctx.createGain(); this.monG.gain.value = 0; this.mic.connect(this.rec); this.rec.connect(this.recAn).connect(z).connect(this.ctx.destination); this.rec.connect(this.monG); this.routeMon(); this.emit('transport');
   }
   closeMic(keep) { if (!this.mic) return; this.mic.disconnect(); this.rec.disconnect(); this.monG.disconnect(); if (!keep && this.stream) this.stream.getTracks().forEach(t => t.stop()); this.mic = null; if (keep) return; this.stream = null; this.session('playback'); if (this.moved && player.wireless(this.ctx)) this.stale = true; this.moved = false; }
-  routeMon() { if (!this.mic) return; this.monG.disconnect(); const t = this.track(); if (t && t.type === 'audio' && this.monitor) { this.monG.connect(this.g.t.get(t.id).inp); this.monG.gain.value = 1; } }
+  // How much louder the microphone is made: by itself on phones, or a fixed amount you pick (in dB).
+  get micGain() { return this.asioIn || this.boost === 'off' ? 1 : this.boost === 'auto' ? PHONE ? Math.max(2, Math.min(6, this.lifted)) : 1 : Math.pow(10, this.boost / 20); }
+  routeMon() { if (!this.mic) return; this.monG.disconnect(); const t = this.track(); if (t && t.type === 'audio' && this.monitor) { this.monG.connect(this.g.t.get(t.id).inp); this.monG.gain.value = this.micGain; } }
   async record() {
     if (this.recording) return this.stopRec(); const t = this.track(); if (!t) return; await this.wake(); await this.sounds(8000); if (this.playing) this.stop(true);
     if (t.type === 'audio') { await this.openMic(); this.routeMon(); this.chunks = []; this.peaks = []; this.rec.port.onmessage = e => { if (e.data.x) { this.chunks.push(e.data); let m = 0; for (const v of e.data.x) m = Math.max(m, Math.abs(v)); this.peaks.push({ t: e.data.t, m }); } }; this.take = this.stream && Take.can(this.stream) && (player.level > 0 || this.micInfo?.wireless || player.wireless(this.ctx)) ? new Take(this.stream, this.inCh) : null; this.take?.start(); this.rec.port.postMessage({ on: true }); this.recNotes = null; }
     else this.recNotes = [];
     const P = this.p.punch; this.recPunch = P.on ? { a: P.a, b: P.b } : null; if (P.on && this.pos >= P.a - 1e-6) this.pos = Math.max(0, P.a - this.p.sig); // lead in from one bar before
-    this.recording = true; this.recChain = this.chain; this.recTrack = t.id; this.recStart = this.pos; await this.play();
+    this.recGain = this.micGain; this.recording = true; this.recChain = this.chain; this.recTrack = t.id; this.recStart = this.pos; await this.play();
   }
   async stopRec() {
     this.saving = performance.now() + 2000;
@@ -244,7 +255,7 @@ class Engine {
       if (ch.length && t && !early) {
         const n0 = ch.reduce((s, c) => s + c.x.length, 0); let all = new Float32Array(n0), o = 0; for (const c of ch) { all.set(c.x, o); o += c.x.length; }
         if (clean) try { const f = fit(clean.sr === sr ? clean.x : resample(clean.x, sr / clean.sr), all, sr); this.lastFit = f && { offset: f.offset, drift: f.drift, holes: clean.holes }; if (f) all = f.x; } catch (e) { console.warn(e); }
-        const n = all.length, cut = Math.round((t0 + (from - start) * 60 / bpm + lat - ch[0].t) * sr), x = all.slice(Math.max(0, cut), P ? Math.max(0, cut + Math.round((P.b - P.a) * 60 / bpm * sr)) : n); const st = cut >= 0 ? from : from - cut / sr * bpm / 60;
+        const n = all.length, cut = Math.round((t0 + (from - start) * 60 / bpm + lat - ch[0].t) * sr), raw = all.slice(Math.max(0, cut), P ? Math.max(0, cut + Math.round((P.b - P.a) * 60 / bpm * sr)) : n); let x = raw; if (!this.asioIn && this.boost !== 'off' && (PHONE || this.boost !== 'auto')) { const L = lift(raw, sr, this.boost === 'auto' ? P && this.lifted > 1 ? this.lifted : 0 : this.micGain); x = L.x; if (L.g > 1) this.lifted = L.g; } const st = cut >= 0 ? from : from - cut / sr * bpm / 60;
         if (x.length > sr * .05) this.edit(() => { const id = this.addBuffer([x], sr); made = { id: uid(), name: 'Take ' + (t.regions.length + 1), start: st, buf: id, off: 0, dur: x.length / sr, fi: 0, fo: 0, gain: 1 }; place(regionLen(made, bpm)); });
       }
       this.chunks = [];
@@ -255,8 +266,8 @@ class Engine {
     this.recNotes = null; if (this.short) { this.short = false; if (player.raise()) { this.stale = true; this.emit('steady'); } } if (P && !made) this.emit('punchmiss', early); this.saving = 0; this.emit('recorded', made); this.emit('transport');
   }
   // ---- rendering ----
-  async render({ only, from = 0, to, master = true, sr = 48000, tail = 2.5 } = {}) {
-    const p = JSON.parse(JSON.stringify(this.p)); if (only) { p.tracks = p.tracks.filter(t => t.id === only); p.tracks.forEach(t => { t.solo = false; t.mute = false; }); }
+  async render({ p: src = this.p, only, from = 0, to, master = true, sr = 48000, tail = 2.5 } = {}) {
+    const p = JSON.parse(JSON.stringify(src)); if (only) { p.tracks = p.tracks.filter(t => t.id === only); p.tracks.forEach(t => { t.solo = false; t.mute = false; }); }
     if (!master) p.master = { ...p.master, on: false, vol: 1 }; const spb = 60 / p.bpm; to = to ?? this.length(); const sec = Math.max(.1, (to - from) * spb + tail), ctx = new OfflineAudioContext(2, Math.ceil(sec * sr), sr);
     for (const f of filesOf(p)) await loadSound(f).catch(() => { throw new Error('an instrument could not load. Check your internet connection and try again.'); }); // an export never uses stand-ins
     await modules(ctx); const g = new Graph(ctx, p, { t0: .02, b0: from }); g.schedule(p, from, to, .02, to, true); const b = await ctx.startRendering(); return [b.getChannelData(0), b.getChannelData(1)];
