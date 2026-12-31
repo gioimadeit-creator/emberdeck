@@ -1,5 +1,6 @@
-// All sounds are synthesised here; no samples are shipped.
+// The synth sounds are made here. The recorded ones live in instruments.js.
 import { m2f, SCALES } from './dsp.js';
+import { REAL, REAL_KITS, load, playReal, realDrum } from './instruments.js';
 
 // o: oscillators [type, semitones, detune cents, level]; fm: [ratio, index, decay]; env a/d/s/r; f: [cutoff, Q, env octaves, decay]
 export const INSTRUMENTS = {
@@ -30,9 +31,14 @@ export const INSTRUMENTS = {
   'Square lead': { cat: 'Leads', o: [['square', 0, 0, .7]], a: .005, d: .2, s: .7, r: .1, f: [3000, 1, .8, .2], vib: 6 },
   Whistle: { cat: 'Leads', o: [['sine', 12, 0, 1]], n: .02, a: .04, d: .1, s: .9, r: .1, vib: 14 },
 };
+const ABOUT = { 'Soft piano': 'Gentle, fits everything', 'Bright piano': 'Cuts through a busy beat', 'Electric keys': 'Mellow and round', 'Glass bells': 'Cold and shiny, for trap', 'Church organ': 'Smooth and full', Clavi: 'Funky and snappy', Marimba: 'Soft wooden taps', 'Nylon guitar': 'Simple plucked strings', Harp: 'Light, falling notes', 'Soft pluck': 'Short and bouncy', 'Round bass': 'Easy low end', 'Sub bass': 'Felt more than heard', 'Long 808': 'Booming trap bass', 'Acid bass': 'Squelchy, for dance', 'Growl bass': 'Rough and heavy', 'String section': 'Wide and slow', 'Short strings': 'Quick stabs', Brass: 'Bold synth horns', Flute: 'Soft and breathy', 'Warm pad': 'A blanket of sound', 'Glow pad': 'Slow and dreamy', Choir: 'Ghostly voices', 'Sine lead': 'Pure and smooth', 'Super saw': 'Huge, for EDM drops', 'Square lead': 'Old video game sound', Whistle: 'High and catchy' };
+const MOVE = { Marimba: 'Mallets', 'Glass bells': 'Mallets', 'Nylon guitar': 'Guitars', Harp: 'Strings', 'Soft pluck': 'Leads', Brass: 'Brass', Flute: 'Woodwinds', Choir: 'Voices' }, DRAW = { Marimba: 'mallets', 'Glass bells': 'mallets', 'Nylon guitar': 'guitar', Harp: 'harp', Brass: 'trumpet', Flute: 'flute', Choir: 'voice', 'Church organ': 'organ', 'String section': 'strings', 'Short strings': 'strings' }, PLAY = { Bass: ['bass', 36], Pads: ['hold', 60], Leads: ['riff', 60], Keys: ['chord', 60], Strings: ['hold', 60] };
+for (const n in INSTRUMENTS) { const I = INSTRUMENTS[n]; I.cat = MOVE[n] || I.cat; I.pic = DRAW[n] || (I.cat === 'Keys' ? 'keys' : 'synth'); [I.play, I.home] = { 'Short strings': ['riff', 60], Harp: ['sweep', 60], 'Nylon guitar': ['strum', 52], Choir: ['hold', 60], Marimba: ['sweep', 60] }[n] || PLAY[I.cat] || ['tune', 65]; I.about = ABOUT[n]; }
+Object.assign(INSTRUMENTS, REAL);
 let nz; const noiseBuf = () => { if (!nz) { nz = new AudioBuffer({ length: 88200, sampleRate: 44100 }); const d = nz.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; } return nz; };
 export function playNote(ctx, dest, t, dur, midi, vel, name) {
-  const P = INSTRUMENTS[name] || INSTRUMENTS['Soft piano'], f0 = m2f(midi), amp = ctx.createGain(), src = [], total = P.o.reduce((s, o) => s + o[3], 0), pk = vel * .3 / Math.sqrt(total); let head = amp;
+  let P = INSTRUMENTS[name] || INSTRUMENTS['Soft piano']; if (P.real) { const v = playReal(ctx, dest, t, dur, midi, vel, P); if (v) return v; load(P.real).catch(() => { }); P = INSTRUMENTS[P.alt]; } // a stand-in until the recording is here
+  const f0 = m2f(midi), amp = ctx.createGain(), src = [], total = P.o.reduce((s, o) => s + o[3], 0), pk = vel * .3 / Math.sqrt(total); let head = amp;
   t = Math.max(t, ctx.currentTime);
   amp.gain.setValueAtTime(0, t); amp.gain.linearRampToValueAtTime(pk, t + P.a); amp.gain.setTargetAtTime(pk * P.s, t + P.a, P.d / 3); amp.connect(dest);
   if (P.f) { const f = ctx.createBiquadFilter(), c = Math.min(16000, P.f[0] * Math.pow(2, (midi - 60) / 24) * (.6 + vel * .5)); f.type = 'lowpass'; f.Q.value = P.f[1]; f.frequency.setValueAtTime(Math.min(19000, c * Math.pow(2, P.f[2])), t); f.frequency.setTargetAtTime(c, t, P.f[3]); f.connect(amp); head = f; }
@@ -57,9 +63,10 @@ export const KITS = {
   'Studio kit': { k: [50, 150, .28, .5], s: [190, .17, .6], hat: [.05, .3], tone: 1, dirt: 0 }, 'Boom kit': { k: [42, 130, .8, .15], s: [170, .22, .5], hat: [.04, .4], tone: .9, dirt: .1 },
   'Club kit': { k: [48, 260, .34, .6], s: [210, .15, .7], hat: [.045, .26], tone: 1.1, dirt: .15 }, 'Dusty kit': { k: [56, 120, .22, .3], s: [165, .2, .8], hat: [.035, .2], tone: .6, dirt: .3 }, 'Tiny kit': { k: [70, 300, .12, .4], s: [260, .09, .5], hat: [.025, .12], tone: 1.3, dirt: .5 },
 };
+Object.assign(KITS, REAL_KITS); export const padName = (t, i) => t.pads[i].name || (t.kit === 'Empty pads' ? 'Pad ' + (i + 1) : (KITS[t.kit]?.names || PADS)[i]);
 const drumCache = {};
 export function drum(kit, pad) {
-  const id = kit + pad; if (drumCache[id]) return drumCache[id];
+  if (KITS[kit]?.real) { const b = realDrum(kit, pad); if (b) return b; load(KITS[kit].real).catch(() => { }); kit = 'Studio kit'; } const id = kit + pad; if (drumCache[id]) return drumCache[id];
   const K = KITS[kit] || KITS['Studio kit'], sr = 44100, len = [K.k[2] * 3 + .1, .45, .45, .16, .7, .6, .1, .12][pad], n = Math.floor(sr * len), b = new AudioBuffer({ length: n, sampleRate: sr }), d = b.getChannelData(0);
   let ph = 0, l1 = 0, l2 = 0, sd = 99 + pad; const rnd = () => (sd = (sd * 16807) % 2147483647) / 1073741823.5 - 1, TAU = 2 * Math.PI, hp = (x, c) => { l1 += (x - l1) * c; return x - l1; };
   for (let i = 0; i < n; i++) {

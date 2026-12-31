@@ -1,6 +1,7 @@
 import { SCALES } from './dsp.js';
 import { FX, defaults, makeMaster } from './fx.js';
 import { playNote, drum } from './sounds.js';
+import { loader, loadAll, ready, filesOf, fileOf, load as loadSound } from './instruments.js';
 import { apply } from './sync.js';
 import { player, Take, fit, resample } from './player.js';
 
@@ -128,16 +129,20 @@ class Engine {
   }
   async wake() { if (this.building) await this.building; if ((this.stale || this.ctx.state === 'closed') && !this.playing && !this.recording) await this.rebuild(); if (this.ctx.state !== 'running') await Promise.race([this.ctx.resume(), new Promise(r => setTimeout(r, 1500))]); }
   session(type) { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch { } } // iPhone: play even when the ring switch is on silent
+  // ---- recorded instruments ----
+  // Fetches what the song needs. Waits a little before playing, so the first notes are already the real thing.
+  async sounds(wait) { if (ready(this.p)) return; let bad = false; const all = loadAll(this.p).catch(() => { bad = true; }); if (wait) { this.emit('loading', true); await Promise.race([all, new Promise(r => setTimeout(r, wait))]); if (!bad) return this.emit('loading', false); } await all; if (bad && (wait || Date.now() - (this.warned || 0) > 60000)) { this.warned = Date.now(); this.emit('nosound'); } }
+  arrived(file) { if (this.playing && !this.recording && this.p.tracks.some(t => t.regions.length && fileOf(t) === file)) this.reseek(); }
   // ---- editing ----
   // Live sessions: rem lists what other people changed, and at says how much of it each undo step already includes.
   snap() { const s = JSON.stringify(this.p); if (this.shared || this.rem.length) { this.at.set(s, this.rem.length); if (this.at.size > 900) { const k = new Set([...this.undoS, ...this.redoS]); for (const q of this.at.keys()) if (q !== s && !k.has(q)) this.at.delete(q); } } return s; }
   checkpoint(s = this.snap()) { if (this.undoS[this.undoS.length - 1] !== s) { this.undoS.push(s); if (this.undoS.length > 150) this.undoS.shift(); } this.redoS = []; }
   edit(fn) { this.checkpoint(); const r = fn(this.p); this.changed(); return r; }
   soft() { this.g.sync(this.p); }
-  changed() { this.g.sync(this.p); if (this.playing && !this.recording) this.reseek(); this.emit('change'); }
+  changed() { this.g.sync(this.p); this.sounds(); if (this.playing && !this.recording) this.reseek(); this.emit('change'); }
   history(from, to) { if (!from.length || this.recording) return; to.push(this.snap()); const s = from.pop(); this.p = JSON.parse(s); for (const o of this.rem.slice(this.at.get(s) ?? 0)) apply(this.p, o); if (!this.track()) this.sel = this.p.tracks[0]?.id || null; this.changed(); } // undoes your own changes and keeps theirs
   // Changes from other people in a live session.
-  remote(ops) { apply(this.p, ops); this.rem.push(ops); if (!this.track()) this.sel = this.p.tracks[0]?.id || null; this.g.sync(this.p); const quiet = q => ['vol', 'pan', 'mute', 'solo', 'name', 'color', 'lyrics', 'gain'].includes(q.p[q.p.length - 1]) || ['fx', 'tune', 'master'].some(k => q.p.includes(k)); if (this.playing && !ops.every(quiet)) this.reseek(); this.emit('change'); }
+  remote(ops) { apply(this.p, ops); this.rem.push(ops); if (!this.track()) this.sel = this.p.tracks[0]?.id || null; this.g.sync(this.p); this.sounds(); const quiet = q => ['vol', 'pan', 'mute', 'solo', 'name', 'color', 'lyrics', 'gain'].includes(q.p[q.p.length - 1]) || ['fx', 'tune', 'master'].some(k => q.p.includes(k)); if (this.playing && !ops.every(quiet)) this.reseek(); this.emit('change'); }
   undo() { this.history(this.undoS, this.redoS); } redo() { this.history(this.redoS, this.undoS); }
   load(p) { this.emit('load'); this.stop(); this.rem = []; this.at.clear(); p.punch ??= newProject().punch; p.tracks.forEach(t => t.fade ??= { i: 0, o: 0 }); this.p = p; this.undoS = []; this.redoS = []; this.pos = this.base = 0; this.sel = p.tracks[0]?.id || null; this.changed(); }
   track(id = this.sel) { return this.p.tracks.find(t => t.id === id); }
@@ -154,7 +159,7 @@ class Engine {
   loopLat() { const a = this.asio, base = this.ctx.baseLatency || 0; return a && this.asioIn ? a.in + (a.out != null ? a.out : base + this.outLat()) + a.latMs / 1000 : (a && a.out != null ? 0 : base) + this.outLat() + this.latMs / 1000; }
   position() { if (!this.playing) return this.pos; const now = player.now(this.ctx) - (this.asio && this.asio.out != null ? 0 : this.ctx.baseLatency || 0) - this.outLat() - this.chain; let s = this.segs[0]; for (const x of this.segs) if (x.t <= now) s = x; return Math.max(s.b, s.b + (now - s.t) * this.p.bpm / 60); }
   async play(lead = .06) {
-    if (this.playing) return; await this.wake(); if (this.playing) return; player.reset(); this.playing = true; const spb = 60 / this.p.bpm; let t0 = this.ctx.currentTime + lead + this.ahead;
+    if (this.playing || this.opening) return; await this.wake(); if (!ready(this.p)) { this.opening = true; try { await this.sounds(8000); } finally { this.opening = false; } } if (this.playing) return; player.reset(); this.playing = true; const spb = 60 / this.p.bpm; let t0 = this.ctx.currentTime + lead + this.ahead;
     if (this.recording && this.countIn) { for (let i = 0; i < this.p.sig; i++) this.tickSound(t0 + i * spb, i === 0); t0 += this.p.sig * spb; }
     if (this.p.loop.on && !this.recording && this.pos >= this.p.loop.b - 1e-6) this.pos = this.p.loop.a; this.base = this.pos;
     this.begin(t0); player.start(40); this.pump(); this.emit('transport');
@@ -203,7 +208,7 @@ class Engine {
   closeMic(keep) { if (!this.mic) return; this.mic.disconnect(); this.rec.disconnect(); this.monG.disconnect(); if (!keep && this.stream) this.stream.getTracks().forEach(t => t.stop()); this.mic = null; if (keep) return; this.stream = null; this.session('playback'); if (player.wireless(this.ctx)) this.stale = true; }
   routeMon() { if (!this.mic) return; this.monG.disconnect(); const t = this.track(); if (t && t.type === 'audio' && this.monitor) { this.monG.connect(this.g.t.get(t.id).inp); this.monG.gain.value = 1; } }
   async record() {
-    if (this.recording) return this.stopRec(); const t = this.track(); if (!t) return; await this.wake(); if (this.playing) this.stop(true);
+    if (this.recording) return this.stopRec(); const t = this.track(); if (!t) return; await this.wake(); await this.sounds(8000); if (this.playing) this.stop(true);
     if (t.type === 'audio') { await this.openMic(); this.routeMon(); this.chunks = []; this.peaks = []; this.rec.port.onmessage = e => { if (e.data.x) { this.chunks.push(e.data); let m = 0; for (const v of e.data.x) m = Math.max(m, Math.abs(v)); this.peaks.push({ t: e.data.t, m }); } }; this.take = this.stream && Take.can(this.stream) && (player.level > 0 || this.micInfo?.wireless || player.wireless(this.ctx)) ? new Take(this.stream, this.inCh) : null; this.take?.start(); this.rec.port.postMessage({ on: true }); this.recNotes = null; }
     else this.recNotes = [];
     const P = this.p.punch; this.recPunch = P.on ? { a: P.a, b: P.b } : null; if (P.on && this.pos >= P.a - 1e-6) this.pos = Math.max(0, P.a - this.p.sig); // lead in from one bar before
@@ -236,10 +241,11 @@ class Engine {
   async render({ only, from = 0, to, master = true, sr = 48000, tail = 2.5 } = {}) {
     const p = JSON.parse(JSON.stringify(this.p)); if (only) { p.tracks = p.tracks.filter(t => t.id === only); p.tracks.forEach(t => { t.solo = false; t.mute = false; }); }
     if (!master) p.master = { ...p.master, on: false, vol: 1 }; const spb = 60 / p.bpm; to = to ?? this.length(); const sec = Math.max(.1, (to - from) * spb + tail), ctx = new OfflineAudioContext(2, Math.ceil(sec * sr), sr);
+    for (const f of filesOf(p)) await loadSound(f).catch(() => { throw new Error('an instrument could not load. Check your internet connection and try again.'); }); // an export never uses stand-ins
     await modules(ctx); const g = new Graph(ctx, p, { t0: .02, b0: from }); g.schedule(p, from, to, .02, to, true); const b = await ctx.startRendering(); return [b.getChannelData(0), b.getChannelData(1)];
   }
 }
-export const eng = new Engine();
+export const eng = new Engine(); loader.used = () => filesOf(eng.p); loader.done = f => eng.arrived(f);
 
 // ---- worker jobs ----
 const W = new Worker('js/worker.js', { type: 'module' }), wait = new Map(); let jid = 0;

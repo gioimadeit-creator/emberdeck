@@ -1,0 +1,6 @@
+Recorded instruments used by Emberdeck
+
+VCSL and VSCO 2 Community Edition by Versilian Studios. Public domain, CC0 1.0. https://github.com/sgossner/VCSL and https://github.com/sgossner/VSCO-2-CE
+
+Fluid (R3) GM SoundFont. Copyright (c) 2000-2002, 2008 Frank Wen. MP3 versions by Benjamin Gleitzman, https://github.com/gleitz/midi-js-soundfonts
+Licence: Creative Commons Attribution 3.0, https://creativecommons.org/licenses/by/3.0/ . Changes: shortened, looped, tuned, levelled and re-packed.
